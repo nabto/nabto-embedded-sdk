@@ -20,24 +20,35 @@ typedef void (*nc_stream_callback)(const np_error_code ec, void* userData);
 
 #define NC_STREAM_SEND_BUFFER_SIZE 1150
 
-struct nc_virtual_stream_context {
-    uint32_t port;
-    bool stopped;
-
-    struct np_completion_event* openedEv;
-
-    struct np_completion_event* readAllEv;
-    struct np_completion_event* readSomeEv;
-    size_t* readLength;
-    void* readBuffer;
-    size_t readBufferLength;
-
+/**
+ * One direction of a virtual stream. Data is copied directly from the
+ * writer's buffer to the reader's buffer. Closing the pipe waits for the
+ * outstanding write to be read, then the reader gets EOF.
+ */
+struct nc_virtual_pipe {
     struct np_completion_event* writeEv;
     const void* writeBuffer;
     size_t writeBufferLength;
 
+    struct np_completion_event* readEv;
+    bool readAll;
+    void* readBuffer;
+    size_t readBufferLength;
+    size_t* readLength;
+
     struct np_completion_event* closeEv;
     bool closed;
+};
+
+struct nc_virtual_stream_context {
+    uint32_t port;
+    // The virtual client has stopped its end of the stream.
+    bool stopped;
+
+    struct np_completion_event* openedEv;
+
+    struct nc_virtual_pipe clientToServer;
+    struct nc_virtual_pipe serverToClient;
 };
 
 struct nc_stream_context {
@@ -102,7 +113,6 @@ np_error_code nc_stream_init(struct np_platform* pl, struct nc_stream_context* c
 
 
 void nc_stream_handle_packet(struct nc_stream_context* ctx, uint8_t* buffer, uint16_t bufferSize);
-void nc_stream_handle_virtual_data(struct nc_stream_context* stream, const void* buffer, size_t bufferLength, nc_stream_callback callback, void* userData);
 
 void nc_stream_handle_connection_closed(struct nc_stream_context* ctx);
 

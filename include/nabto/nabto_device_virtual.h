@@ -332,6 +332,8 @@ extern "C" {
      *
      * Future status:
      *  - NABTO_DEVICE_EC_OK on success.
+     *  - NABTO_DEVICE_EC_STOPPED if the stream has been aborted by either end.
+     *  - NABTO_DEVICE_EC_ABORTED if the stream is aborted while closing.
      *  - NABTO_DEVICE_EC_INVALID_STATE if the stream is not open: it has not been
      *    opened, opening it failed, or the open future has not resolved yet.
      *

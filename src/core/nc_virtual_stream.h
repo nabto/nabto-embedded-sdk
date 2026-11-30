@@ -12,17 +12,21 @@ np_error_code nc_virtual_stream_init(struct np_platform* pl, struct nc_stream_co
 // virtual has no async version as callbacks are handled in parent
 void nc_virtual_stream_server_accepted(struct nc_stream_context* stream);
 
-// Close the virtual stream and resolve outstanding futures
-void nc_virtual_stream_handle_connection_closed(struct nc_stream_context* stream);
+// The application's end of the stream is stopped, outstanding operations on
+// both ends are resolved.
+void nc_virtual_stream_server_stopped(struct nc_stream_context* stream);
 
 void nc_virtual_stream_client_async_read_all(struct nc_stream_context* stream, void* buffer, size_t bufferLength, size_t* readLength, struct np_completion_event* readEv);
 void nc_virtual_stream_client_async_read_some(struct nc_stream_context* stream, void* buffer, size_t bufferLength, size_t* readLength, struct np_completion_event* readEv);
 void nc_virtual_stream_client_async_write(struct nc_stream_context* stream, const void* buffer, size_t bufferLength, struct np_completion_event* writeEv);
 void nc_virtual_stream_client_async_close(struct nc_stream_context* stream, struct np_completion_event* closeEv);
 
-void nc_virtual_stream_server_write(struct nc_stream_context* stream);
-void nc_virtual_stream_server_read(struct nc_stream_context* stream);
-void nc_virtual_stream_server_close(struct nc_stream_context* stream);
+// The application's operations. The event is armed and the stream is not
+// stopped.
+void nc_virtual_stream_server_read(struct nc_stream_context* stream, bool readAll, void* buffer, size_t bufferLength, size_t* readLength, struct np_completion_event* readEv);
+void nc_virtual_stream_server_write(struct nc_stream_context* stream, const void* buffer, size_t bufferLength, struct np_completion_event* writeEv);
+void nc_virtual_stream_server_close(struct nc_stream_context* stream, struct np_completion_event* closeEv);
+
 /**
  * Release ownership of a streaming resource. The resource is then
  * cleaned up by the stream manager module.
