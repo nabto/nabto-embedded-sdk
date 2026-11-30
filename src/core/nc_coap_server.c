@@ -210,6 +210,9 @@ void nc_coap_server_remove_connection(struct nc_coap_server_context* ctx, struct
         struct nc_coap_server_request* request = NULL;
         NN_LLIST_FOREACH(request, &virConn->coapRequests) {
             request->virRequest->connectionClosed = true;
+            // The connection is freed, the application may still hold the
+            // request, e.g. while a password is looked up.
+            request->virRequest->connection = NULL;
             nc_coap_server_resolve_virtual(NABTO_EC_STOPPED, request);
         }
 
@@ -396,6 +399,8 @@ nabto_coap_error nc_coap_server_response_ready(struct nc_coap_server_request* re
     return nabto_coap_server_response_ready(request->request);
 }
 
+static const char* unhandledRequest = "Request unhandled";
+
 void do_free_virtual_request(struct nc_coap_server_request* request)
 {
     if (!request->virRequest->connectionClosed) {
@@ -415,8 +420,19 @@ void nc_coap_server_request_free(struct nc_coap_server_request* request)
         nabto_coap_server_request_free(request->request);
         np_free(request);
     } else {
-        request->virRequest->serverFreed = true;
-        if (request->virRequest->clientFreed) {
+        struct nc_coap_server_virtual_request* virReq = request->virRequest;
+        if (!virReq->resolved) {
+            // Freed without a response, answer it like a real request is.
+            // A payload set without calling response ready is replaced.
+            np_free(virReq->respPayload);
+            virReq->respStatusCode = NABTO_COAP_CODE_INTERNAL_SERVER_ERROR;
+            virReq->respPayload = nn_strdup(unhandledRequest, np_allocator_get());
+            virReq->respPayloadSize = virReq->respPayload != NULL ? strlen(unhandledRequest) : 0;
+            virReq->responseReady = true;
+            nc_coap_server_resolve_virtual(NABTO_EC_OK, request);
+        }
+        virReq->serverFreed = true;
+        if (virReq->clientFreed) {
             do_free_virtual_request(request);
         }
     }

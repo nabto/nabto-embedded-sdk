@@ -1298,6 +1298,87 @@ BOOST_AUTO_TEST_CASE(coap_post_rendezvous)
     nabto_device_virtual_coap_request_free(req);
 }
 
+// The device application frees a CoAP request without answering it. A real
+// connection gets a 500 response, the virtual request was never resolved.
+BOOST_AUTO_TEST_CASE(server_frees_coap_request_without_response, *boost::unit_test::timeout(60))
+{
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            nabto_device_coap_request_free(req);
+        }
+    });
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
 
+    NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_GET, "/hello/world");
+    BOOST_REQUIRE(req != NULL);
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_coap_request_execute(req, fut);
+
+    NabtoDeviceError ec = nabto_device_future_timed_wait(fut, 2000);
+    BOOST_TEST(ec == NABTO_DEVICE_EC_OK);
+    if (ec == NABTO_DEVICE_EC_OK) {
+        uint16_t status = 0;
+        BOOST_TEST(nabto_device_virtual_coap_request_get_response_status_code(req, &status) == NABTO_DEVICE_EC_OK);
+        BOOST_TEST(status == 500);
+    }
+
+    // Freeing the client request resolves the future if it is outstanding.
+    nabto_device_virtual_coap_request_free(req);
+    nabto_device_future_wait(fut);
+    nabto_device_future_free(fut);
+}
+
+// The virtual connection is freed while the application is looking up the
+// password for a password authentication request. Setting the password
+// afterwards wrote the key into the freed connection.
+BOOST_AUTO_TEST_CASE(coap_pwd_auth_connection_freed_before_password, *boost::unit_test::timeout(60))
+{
+    const std::string clientFp = "1234567890123456789012345678901212345678901234567890123456789012";
+    const std::string deviceFp = "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    const std::string password = "FFzeqrpJTVF4";
+
+    uint8_t clientFpBin[32];
+    uint8_t deviceFpBin[32];
+    nabto::test::fromHex(clientFp, clientFpBin);
+    nabto::test::fromHex(deviceFp, deviceFpBin);
+    nabto::test::Spake2Client cli(password, clientFpBin, deviceFpBin);
+    std::vector<uint8_t> T;
+    BOOST_TEST(cli.calculateT(T) == 0);
+
+    nabto::test::TestDevice td;
+    NabtoDeviceVirtualConnection* conn = td.makeConnection(deviceFp, clientFp);
+
+    std::promise<NabtoDevicePasswordAuthenticationRequest*> received;
+    td.setupPassAuth([&](NabtoDeviceError ec, NabtoDevicePasswordAuthenticationRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            received.set_value(req);
+        }
+    });
+
+    nlohmann::json root;
+    root["Username"] = "john";
+    root["T"] = nlohmann::json::binary(T);
+    auto payload = nlohmann::json::to_cbor(root);
+
+    NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_POST, "/p2p/pwd-auth/1");
+    BOOST_REQUIRE(req != NULL);
+    BOOST_TEST(nabto_device_virtual_coap_request_set_content_format(req, NABTO_DEVICE_COAP_CONTENT_FORMAT_APPLICATION_CBOR) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_virtual_coap_request_set_payload(req, payload.data(), payload.size()) == NABTO_DEVICE_EC_OK);
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_coap_request_execute(req, fut);
+
+    NabtoDevicePasswordAuthenticationRequest* passReq = received.get_future().get();
+
+    // The client goes away before the password is known.
+    nabto_device_virtual_coap_request_free(req);
+    BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_STOPPED);
+    nabto_device_virtual_connection_free(conn);
+    td.connection_ = NULL;
+
+    nabto_device_password_authentication_request_set_password(passReq, password.c_str());
+    nabto_device_password_authentication_request_free(passReq);
+    nabto_device_future_free(fut);
+}
 
 BOOST_AUTO_TEST_SUITE_END()
