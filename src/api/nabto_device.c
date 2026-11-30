@@ -14,6 +14,7 @@
 #include <platform/np_allocator.h>
 #include <platform/np_error_code.h>
 #include <platform/np_timestamp_wrapper.h>
+#include <platform/np_util.h>
 
 #include <core/nc_client_connection.h>
 #include <core/nc_version.h>
@@ -592,15 +593,10 @@ void NABTO_DEVICE_API nabto_device_start(NabtoDevice* device, NabtoDeviceFuture*
 
 static char* toHex(uint8_t* data, size_t dataLength)
 {
-    size_t outputLength = dataLength*2 + 1;
-    char* output = (char*)np_calloc(1, outputLength);
-    if (output == NULL) {
-        return output;
-    }
-    size_t i = 0;
-    for (i = 0; i < dataLength; i++) {
-        size_t outputOffset = i*2;
-        sprintf(output+outputOffset, "%02x", data[i]);
+    // np_data_to_hex does not NUL terminate, calloc zeroes the extra byte.
+    char* output = (char*)np_calloc(1, dataLength*2 + 1);
+    if (output != NULL) {
+        np_data_to_hex(data, dataLength, output);
     }
     return output;
 }
