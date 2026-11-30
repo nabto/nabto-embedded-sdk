@@ -39,6 +39,12 @@ extern "C" {
     /**
      * Close a virtual connection.
      *
+     * Not implemented, a virtual connection is closed when it is freed with
+     * nabto_device_virtual_connection_free().
+     *
+     * Future status:
+     *  - NABTO_DEVICE_EC_NOT_IMPLEMENTED
+     *
      * @param connection [in] The connection to close.
      * @param future [in] Future resolved when the connection is closed
      */
@@ -50,9 +56,11 @@ extern "C" {
      *
      * The fingerprint is copied into the virtual connection.
      *
-     * @param connection [in] The connection to close.
-     * @param fp [in] Fingerprint to set.
+     * @param connection [in] The connection to set the fingerprint on.
+     * @param fp [in] Fingerprint to set as 64 hex characters.
      * @retval NABTO_DEVICE_EC_OK on success
+     * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if fp is not 64 hex characters
+     * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the fingerprint could not be stored
      */
     NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
         nabto_device_virtual_connection_set_device_fingerprint(NabtoDeviceVirtualConnection* connection, const char* fp);
@@ -62,9 +70,11 @@ extern "C" {
      *
      * The fingerprint is copied into the virtual connection.
      *
-     * @param connection [in] The connection to close.
-     * @param fp [in] Fingerprint to set.
+     * @param connection [in] The connection to set the fingerprint on.
+     * @param fp [in] Fingerprint to set as 64 hex characters.
      * @retval NABTO_DEVICE_EC_OK on success
+     * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if fp is not 64 hex characters
+     * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the fingerprint could not be stored
      */
     NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
         nabto_device_virtual_connection_set_client_fingerprint(NabtoDeviceVirtualConnection* connection, const char* fp);
@@ -92,7 +102,7 @@ extern "C" {
     /**
      * Get the device fingerprint used for a particular connection.
      *
-     * If a connection is virtual, this gives the value set by `nabto_device_virtual_connection_set_client_fingerprint()`.
+     * If a connection is virtual, this gives the value set by `nabto_device_virtual_connection_set_device_fingerprint()`.
      * Otherwise, it gives the same value as `nabto_device_get_device_fingerprint()`.
      * The returned fingerprint must be freed with `nabto_device_string_free()`
      *
@@ -100,6 +110,9 @@ extern "C" {
      * @param ref [in]          The connection to get fingerprint from
      * @param fingerprint [out] Where to put the fingerprint
      * @retval NABTO_DEVICE_EC_OK on success
+     * @retval NABTO_DEVICE_EC_INVALID_CONNECTION if the connection is virtual
+     *         and no device fingerprint has been set on it
+     * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the string could not be allocated
      */
     NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
         nabto_device_connection_get_device_fingerprint(NabtoDevice* device, NabtoDeviceConnectionRef ref, char** fingerprint);
@@ -121,6 +134,9 @@ extern "C" {
 
     /**
      * Free a virtual CoAP request when done handling it.
+     *
+     * If the request is executing, its future resolves with
+     * NABTO_DEVICE_EC_STOPPED.
      *
      * @param request [in]  Request to be freed
      */
@@ -156,11 +172,17 @@ extern "C" {
 
 
     /**
-     * Execute a virtual CoAP request.
+     * Execute a virtual CoAP request. A request can be executed once.
+     *
+     * Future status:
+     *  - NABTO_DEVICE_EC_OK when the response is ready.
+     *  - NABTO_DEVICE_EC_STOPPED if the virtual connection is freed before the
+     *    response is ready.
+     *  - NABTO_DEVICE_EC_INVALID_STATE if the request has been executed before.
+     *  - NABTO_DEVICE_EC_OUT_OF_MEMORY if the request could not be created.
      *
      * @param request [in] The request to execute
      * @param future [in] The future resolved when a response is ready
-     * @return NABTO_DEVICE_EC_OK iff successful
      */
     NABTO_DEVICE_DECL_PREFIX void NABTO_DEVICE_API
         nabto_device_virtual_coap_request_execute(NabtoDeviceVirtualCoapRequest* request, NabtoDeviceFuture* future);
@@ -191,7 +213,7 @@ extern "C" {
     /**
      * Get the coap response data.
      *
-     * The payload is available until nabto_device_coap_free is called.
+     * The payload is available until nabto_device_virtual_coap_request_free is called.
      *
      * @param coap [in] the coap request object.
      * @param payload [out] start of the payload.

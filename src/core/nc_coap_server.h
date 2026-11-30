@@ -41,11 +41,10 @@ struct nc_coap_server_virtual_request {
     nabto_coap_method method;
     const char** segments;
     struct nn_string_map parameters;
-    struct nc_coap_server_resource* resource;
 
     void* reqPayload;
     size_t reqPayloadSize;
-    uint16_t reqContentFormat;
+    int32_t reqContentFormat; // -1 if the request has no content format
 
     nc_coap_server_virtual_response_handler handler;
     void* handlerData;
@@ -54,8 +53,7 @@ struct nc_coap_server_virtual_request {
     size_t respPayloadSize;
     uint16_t respContentFormat;
     nabto_coap_code respStatusCode;
-
-
+    bool respHasContentFormat;
 };
 
 struct nc_coap_server_request {
@@ -70,7 +68,6 @@ typedef void (*nc_coap_server_resource_handler)(struct nc_coap_server_request *r
 struct nc_coap_server_resource {
     struct nabto_coap_server_resource* resource;
     struct nc_device_context* device;
-    struct nn_llist virtualRequests;
     nc_coap_server_resource_handler handler;
     void* userData;
 };
@@ -86,9 +83,10 @@ void nc_coap_server_handle_packet(struct nc_coap_server_context* ctx, struct nc_
 
 
 // Creates a virtual CoAP requests and resolves the appropriate nc_coap_server_resource_handler.
+// contentFormat is -1 if the request has no content format.
 // The request is also returned for future reference.
 struct nc_coap_server_request* nc_coap_server_create_virtual_request(struct nc_coap_server_context* ctx, struct nc_connection* conn,
-nabto_coap_method method, const char** segments, void* payload, size_t payloadSize, uint16_t contentFormat, nc_coap_server_virtual_response_handler handler, void* userData);
+nabto_coap_method method, const char** segments, void* payload, size_t payloadSize, int32_t contentFormat, nc_coap_server_virtual_response_handler handler, void* userData);
 
 // Get connection ID of a client connection.
 // Returns true if connectionId was set.

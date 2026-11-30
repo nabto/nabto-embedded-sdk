@@ -304,7 +304,6 @@ nabto_coap_error nc_coap_server_add_resource(struct nc_coap_server_context* serv
     (*resource)->handler = handler;
     (*resource)->userData = userData;
     (*resource)->device = server->device;
-    nn_llist_init(&(*resource)->virtualRequests);
     return nabto_coap_server_add_resource(&server->server, coap_method_to_code(method), segments, &resource_callback, *resource, &(*resource)->resource);
 }
 
@@ -313,16 +312,6 @@ void nc_coap_server_remove_resource(struct nc_coap_server_resource* resource)
     if (resource->resource != NULL) {
         nabto_coap_server_remove_resource(resource->resource);
     }
-    struct nc_coap_server_request* req = NULL;
-    struct nn_llist_iterator it = nn_llist_begin(&resource->virtualRequests);
-    while(!nn_llist_is_end(&it)) {
-        req = nn_llist_get_item(&it);
-        nn_llist_next(&it);
-        nabto_coap_error ec = nc_coap_server_send_error_response(req, NABTO_COAP_CODE_NOT_FOUND, "Resource not found");
-        if (ec != NABTO_COAP_ERROR_OK) {
-            NABTO_LOG_ERROR(LOG, "Cannot send coap error response. Discarding the response.");
-        }
-    }
     np_free(resource);
 }
 
@@ -330,6 +319,10 @@ nabto_coap_error nc_coap_server_send_error_response(struct nc_coap_server_reques
 {
     if (request->isVirtual) {
         request->virRequest->respStatusCode = status;
+        // The error response replaces a payload set earlier.
+        np_free(request->virRequest->respPayload);
+        request->virRequest->respPayload = NULL;
+        request->virRequest->respPayloadSize = 0;
         if (description != NULL) {
             request->virRequest->respPayload = nn_strdup(description, np_allocator_get());
             if (request->virRequest->respPayload != NULL) {
@@ -365,6 +358,9 @@ void nc_coap_server_response_set_code_human(struct nc_coap_server_request* reque
 nabto_coap_error nc_coap_server_response_set_payload(struct nc_coap_server_request* request, const void* data, size_t dataSize)
 {
     if (request->isVirtual) {
+        // Setting the payload again replaces it.
+        np_free(request->virRequest->respPayload);
+        request->virRequest->respPayloadSize = 0;
         request->virRequest->respPayload = np_calloc(1, dataSize);
         if (request->virRequest->respPayload == NULL) {
             return NABTO_COAP_ERROR_OUT_OF_MEMORY;
@@ -380,6 +376,7 @@ void nc_coap_server_response_set_content_format(struct nc_coap_server_request* r
 {
     if (request->isVirtual) {
         request->virRequest->respContentFormat = format;
+        request->virRequest->respHasContentFormat = true;
         return;
     }
     nabto_coap_server_response_set_content_format(request->request, format);
@@ -468,7 +465,7 @@ bool nc_coap_server_request_get_payload(struct nc_coap_server_request* request, 
     if (request->isVirtual) {
         *payload = request->virRequest->reqPayload;
         *payloadLength = request->virRequest->reqPayloadSize;
-        return true;
+        return request->virRequest->reqPayloadSize > 0;
     }
     return nabto_coap_server_request_get_payload(request->request,payload, payloadLength);
 }
@@ -511,7 +508,7 @@ const char* nc_coap_server_request_get_parameter(struct nc_coap_server_request* 
 
 
 struct nc_coap_server_request* nc_coap_server_create_virtual_request(struct nc_coap_server_context* ctx, struct nc_connection* conn,
-nabto_coap_method method, const char** segments, void* payload, size_t payloadSize, uint16_t contentFormat, nc_coap_server_virtual_response_handler handler, void* userData)
+nabto_coap_method method, const char** segments, void* payload, size_t payloadSize, int32_t contentFormat, nc_coap_server_virtual_response_handler handler, void* userData)
 {
     struct nc_coap_server_request* req = np_calloc(1, sizeof(struct nc_coap_server_request));
     struct nc_coap_server_virtual_request* virReq = np_calloc(1, sizeof(struct nc_coap_server_virtual_request));
@@ -520,11 +517,15 @@ nabto_coap_method method, const char** segments, void* payload, size_t payloadSi
         np_free(virReq);
         return NULL;
     }
-    virReq->reqPayload = np_calloc(1, payloadSize);
-    if (virReq->reqPayload == NULL) {
-        np_free(req);
-        np_free(virReq);
-        return NULL;
+    if (payloadSize > 0) {
+        // Like a real request, a request without a payload has a NULL payload.
+        virReq->reqPayload = np_calloc(1, payloadSize);
+        if (virReq->reqPayload == NULL) {
+            np_free(req);
+            np_free(virReq);
+            return NULL;
+        }
+        memcpy(virReq->reqPayload, payload, payloadSize);
     }
 
     req->isVirtual = true;
@@ -542,10 +543,6 @@ nabto_coap_method method, const char** segments, void* payload, size_t payloadSi
     virReq->clientFreed = false;
     virReq->serverFreed = false;
     virReq->resolved = false;
-    if (payloadSize > 0) {
-        // payload is NULL for a request without a payload.
-        memcpy(virReq->reqPayload, payload, payloadSize);
-    }
     nn_string_map_init(&virReq->parameters, np_allocator_get());
     nc_virtual_connection_add_coap_request(conn->connectionImplCtx, req);
 
@@ -554,7 +551,6 @@ nabto_coap_method method, const char** segments, void* payload, size_t payloadSi
         virReq->serverFreed = true;
         nc_coap_server_send_error_response(req, NABTO_COAP_CODE_NOT_FOUND, "Resource not found");
     } else {
-        virReq->resource = resource;
         resource->handler(req, resource->userData);
     }
     return req;
@@ -565,7 +561,8 @@ int32_t nc_coap_server_response_get_content_format(struct nc_coap_server_request
 {
     if (!request->isVirtual ||
         request->virRequest == NULL ||
-        !request->virRequest->responseReady) {
+        !request->virRequest->responseReady ||
+        !request->virRequest->respHasContentFormat) {
         return -1;
     }
     return request->virRequest->respContentFormat;
