@@ -12,6 +12,7 @@
 
 #include <future>
 #include <iostream>
+#include <string>
 
 namespace nabto {
 namespace test {
@@ -1105,6 +1106,274 @@ BOOST_AUTO_TEST_CASE(open_twice, *boost::unit_test::timeout(60))
     ts.doRead();
     nabto_device_virtual_stream_abort(virStream);
     ts.futureWait(NABTO_DEVICE_EC_ABORTED);
+}
+
+BOOST_AUTO_TEST_CASE(server_abort_while_client_reads, *boost::unit_test::timeout(60))
+{
+    // The application aborts its end of the stream, e.g. because the TCP
+    // connection of a tunnel closed. The virtual client's outstanding read
+    // was never resolved.
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    char buffer[16];
+    size_t readLength = 0;
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_stream_read_some(virStream, fut, buffer, sizeof(buffer), &readLength);
+
+    nabto_device_stream_abort(ts.stream_);
+    NabtoDeviceError ec = nabto_device_future_timed_wait(fut, 2000);
+    BOOST_TEST(ec == NABTO_DEVICE_EC_ABORTED);
+    if (ec == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_virtual_stream_abort(virStream);
+        nabto_device_future_wait(fut);
+    }
+
+    // Operations started after the abort are resolved too.
+    nabto_device_virtual_stream_read_all(virStream, fut, buffer, sizeof(buffer), &readLength);
+    ec = nabto_device_future_timed_wait(fut, 2000);
+    BOOST_TEST(ec == NABTO_DEVICE_EC_ABORTED);
+    if (ec == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_virtual_stream_abort(virStream);
+        nabto_device_future_wait(fut);
+    }
+    nabto_device_virtual_stream_close(virStream, fut);
+    BOOST_TEST(nabto_device_future_timed_wait(fut, 2000) == NABTO_DEVICE_EC_STOPPED);
+    nabto_device_future_free(fut);
+}
+
+BOOST_AUTO_TEST_CASE(server_free_while_client_writes_and_closes, *boost::unit_test::timeout(60))
+{
+    // The application does not read, so the virtual write stays outstanding
+    // and the virtual close waits for it. Freeing the application's stream
+    // aborts both.
+    const char* writeBuffer = "Hello world";
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    NabtoDeviceFuture* writeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* closeFut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_stream_write(virStream, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_virtual_stream_close(virStream, closeFut);
+
+    nabto_device_stream_free(ts.stream_);
+    ts.stream_ = NULL;
+    NabtoDeviceError writeEc = nabto_device_future_timed_wait(writeFut, 2000);
+    NabtoDeviceError closeEc = nabto_device_future_timed_wait(closeFut, 2000);
+    BOOST_TEST(writeEc == NABTO_DEVICE_EC_ABORTED);
+    BOOST_TEST(closeEc == NABTO_DEVICE_EC_ABORTED);
+    if (writeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED || closeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_virtual_stream_abort(virStream);
+        nabto_device_future_wait(writeFut);
+        nabto_device_future_wait(closeFut);
+    }
+    nabto_device_future_free(writeFut);
+    nabto_device_future_free(closeFut);
+}
+
+BOOST_AUTO_TEST_CASE(client_abort_while_server_closes, *boost::unit_test::timeout(60))
+{
+    // The virtual client does not read, so the application's write stays
+    // outstanding and its close waits for it. Aborting the virtual stream
+    // aborts both; the close was never resolved.
+    const char* writeBuffer = "Hello world";
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    NabtoDeviceFuture* writeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* closeFut = nabto_device_future_new(td.device_);
+    nabto_device_stream_write(ts.stream_, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_stream_close(ts.stream_, closeFut);
+
+    nabto_device_virtual_stream_abort(virStream);
+    NabtoDeviceError writeEc = nabto_device_future_timed_wait(writeFut, 2000);
+    NabtoDeviceError closeEc = nabto_device_future_timed_wait(closeFut, 2000);
+    BOOST_TEST(writeEc == NABTO_DEVICE_EC_ABORTED);
+    BOOST_TEST(closeEc == NABTO_DEVICE_EC_ABORTED);
+    if (writeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED || closeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_stream_abort(ts.stream_);
+        nabto_device_future_wait(writeFut);
+        nabto_device_future_wait(closeFut);
+    }
+    nabto_device_future_free(writeFut);
+    nabto_device_future_free(closeFut);
+}
+
+BOOST_AUTO_TEST_CASE(server_close_while_client_reads_part_of_write, *boost::unit_test::timeout(60))
+{
+    // The application writes more than the client reads and closes. The
+    // client gets the rest of the data before EOF. It used to get EOF right
+    // away, losing the data, and the application's write and close hung.
+    const char* writeBuffer = "0123456789abcdefghij";
+    char readBuffer[10];
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    NabtoDeviceFuture* writeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* closeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* readFut = nabto_device_future_new(td.device_);
+    size_t readLength = 0;
+
+    nabto_device_stream_write(ts.stream_, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_virtual_stream_read_some(virStream, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(std::string(readBuffer, readLength) == "0123456789");
+
+    nabto_device_stream_close(ts.stream_, closeFut);
+
+    nabto_device_virtual_stream_read_some(virStream, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(std::string(readBuffer, readLength) == "abcdefghij");
+
+    nabto_device_virtual_stream_read_some(virStream, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_EOF);
+
+    NabtoDeviceError writeEc = nabto_device_future_timed_wait(writeFut, 2000);
+    NabtoDeviceError closeEc = nabto_device_future_timed_wait(closeFut, 2000);
+    BOOST_TEST(writeEc == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(closeEc == NABTO_DEVICE_EC_OK);
+    if (writeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED || closeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_stream_abort(ts.stream_);
+        nabto_device_future_wait(writeFut);
+        nabto_device_future_wait(closeFut);
+    }
+    nabto_device_future_free(writeFut);
+    nabto_device_future_free(closeFut);
+    nabto_device_future_free(readFut);
+}
+
+BOOST_AUTO_TEST_CASE(client_close_while_server_reads_part_of_write, *boost::unit_test::timeout(60))
+{
+    // The mirror image: the virtual client writes more than the application
+    // reads and closes. The application gets the rest of the data before EOF.
+    const char* writeBuffer = "0123456789abcdefghij";
+    char readBuffer[10];
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    NabtoDeviceFuture* writeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* closeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* readFut = nabto_device_future_new(td.device_);
+    size_t readLength = 0;
+
+    nabto_device_virtual_stream_write(virStream, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_stream_read_all(ts.stream_, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(std::string(readBuffer, readLength) == "0123456789");
+
+    nabto_device_virtual_stream_close(virStream, closeFut);
+
+    nabto_device_stream_read_all(ts.stream_, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(std::string(readBuffer, readLength) == "abcdefghij");
+
+    nabto_device_stream_read_all(ts.stream_, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_EOF);
+
+    NabtoDeviceError writeEc = nabto_device_future_timed_wait(writeFut, 2000);
+    NabtoDeviceError closeEc = nabto_device_future_timed_wait(closeFut, 2000);
+    BOOST_TEST(writeEc == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(closeEc == NABTO_DEVICE_EC_OK);
+    if (writeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED || closeEc == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+        nabto_device_virtual_stream_abort(virStream);
+        nabto_device_future_wait(writeFut);
+        nabto_device_future_wait(closeFut);
+    }
+    nabto_device_future_free(writeFut);
+    nabto_device_future_free(closeFut);
+    nabto_device_future_free(readFut);
+}
+
+BOOST_AUTO_TEST_CASE(read_all_gets_eof_when_close_drains_write, *boost::unit_test::timeout(60))
+{
+    // A write is outstanding when its writer closes. A read all which takes
+    // the rest of the data without being filled resolves with EOF, in both
+    // directions.
+    const char* writeBuffer = "0123456789";
+    char readBuffer[32];
+    nabto::test::TestStreamDevice td;
+    nabto::test::TestStream ts(&td);
+    td.streamListen([&](NabtoDeviceError ec, NabtoDeviceStream* stream) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            ts.acceptStream(stream);
+        }
+    });
+    td.makeConnection();
+    NabtoDeviceVirtualStream* virStream = td.virtualStreamOpen();
+    ts.futureWait(NABTO_DEVICE_EC_OK); // wait for accept
+
+    NabtoDeviceFuture* writeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* closeFut = nabto_device_future_new(td.device_);
+    NabtoDeviceFuture* readFut = nabto_device_future_new(td.device_);
+    size_t readLength = 0;
+
+    // application to client
+    nabto_device_stream_write(ts.stream_, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_stream_close(ts.stream_, closeFut);
+    nabto_device_virtual_stream_read_all(virStream, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_EOF);
+    BOOST_TEST(std::string(readBuffer, readLength) == writeBuffer);
+    BOOST_TEST(nabto_device_future_timed_wait(writeFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_future_timed_wait(closeFut, 2000) == NABTO_DEVICE_EC_OK);
+
+    // client to application
+    nabto_device_virtual_stream_write(virStream, writeFut, writeBuffer, strlen(writeBuffer));
+    nabto_device_virtual_stream_close(virStream, closeFut);
+    nabto_device_stream_read_all(ts.stream_, readFut, readBuffer, sizeof(readBuffer), &readLength);
+    BOOST_TEST(nabto_device_future_timed_wait(readFut, 2000) == NABTO_DEVICE_EC_EOF);
+    BOOST_TEST(std::string(readBuffer, readLength) == writeBuffer);
+    BOOST_TEST(nabto_device_future_timed_wait(writeFut, 2000) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_future_timed_wait(closeFut, 2000) == NABTO_DEVICE_EC_OK);
+
+    // Drain anything left outstanding by a failure above before freeing.
+    nabto_device_virtual_stream_abort(virStream);
+    nabto_device_stream_abort(ts.stream_);
+    nabto_device_future_wait(writeFut);
+    nabto_device_future_wait(closeFut);
+    nabto_device_future_wait(readFut);
+    nabto_device_future_free(writeFut);
+    nabto_device_future_free(closeFut);
+    nabto_device_future_free(readFut);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

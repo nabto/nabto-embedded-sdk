@@ -390,15 +390,16 @@ void nc_stream_async_read_all(struct nc_stream_context* stream, void* buffer, si
         return;
     }
 
+    if (stream->isVirtual) {
+        nc_virtual_stream_server_read(stream, true, buffer, bufferLength, readLength, readAllEv);
+        return;
+    }
+
     if (stream->readAllEv != NULL || stream->readSomeEv != NULL) {
         np_completion_event_resolve(readAllEv, NABTO_EC_OPERATION_IN_PROGRESS);
         return;
     }
 
-    if (stream->isVirtual && stream->virt.closed) {
-        np_completion_event_resolve(readAllEv, NABTO_EC_EOF);
-        return;
-    }
     stream->readAllEv = readAllEv;
 
     stream->readBuffer = buffer;
@@ -418,15 +419,13 @@ void nc_stream_async_read_some(struct nc_stream_context* stream, void* buffer, s
         return;
     }
 
-    if (stream->readAllEv != NULL || stream->readSomeEv != NULL) {
-        np_completion_event_resolve(readSomeEv, NABTO_EC_OPERATION_IN_PROGRESS);
+    if (stream->isVirtual) {
+        nc_virtual_stream_server_read(stream, false, buffer, bufferLength, readLength, readSomeEv);
         return;
     }
 
-    if (stream->isVirtual && stream->virt.writeEv == NULL && stream->virt.closed) {
-        // If virtual, and we are not currently in virtual write, and virtual was closed: send EOF.
-        // If we are in virtual write, it should resolve before we send EOF.
-        np_completion_event_resolve(readSomeEv, NABTO_EC_EOF);
+    if (stream->readAllEv != NULL || stream->readSomeEv != NULL) {
+        np_completion_event_resolve(readSomeEv, NABTO_EC_OPERATION_IN_PROGRESS);
         return;
     }
 
@@ -449,6 +448,11 @@ void nc_stream_async_write(struct nc_stream_context* stream, const void* buffer,
         return;
     }
 
+    if (stream->isVirtual) {
+        nc_virtual_stream_server_write(stream, buffer, bufferLength, writeEv);
+        return;
+    }
+
     if (stream->writeEv != NULL) {
         np_completion_event_resolve(writeEv, NABTO_EC_OPERATION_IN_PROGRESS);
         return;
@@ -462,12 +466,7 @@ void nc_stream_async_write(struct nc_stream_context* stream, const void* buffer,
 
     stream->writeBuffer = buffer;
     stream->writeBufferLength = bufferLength;
-
-    if (stream->isVirtual) {
-        nc_virtual_stream_server_write(stream);
-    } else {
-        nc_stream_do_write_all(stream);
-    }
+    nc_stream_do_write_all(stream);
 }
 
 void nc_stream_async_close(struct nc_stream_context* stream, struct np_completion_event* closeEv)
@@ -478,20 +477,21 @@ void nc_stream_async_close(struct nc_stream_context* stream, struct np_completio
         return;
     }
 
+    if (stream->isVirtual) {
+        nc_virtual_stream_server_close(stream, closeEv);
+        return;
+    }
+
     if (stream->closeEv != NULL) {
         np_completion_event_resolve(closeEv, NABTO_EC_OPERATION_IN_PROGRESS);
         return;
     }
     stream->closeEv = closeEv;
     stream->closed = true;
-    if (stream->isVirtual) {
-        nc_virtual_stream_server_close(stream);
-    } else {
-        np_error_code ec = nc_stream_handle_close(stream);
-        if (ec != NABTO_EC_OK) {
-            stream->closeEv = NULL;
-            np_completion_event_resolve(closeEv, ec);
-        }
+    np_error_code ec = nc_stream_handle_close(stream);
+    if (ec != NABTO_EC_OK) {
+        stream->closeEv = NULL;
+        np_completion_event_resolve(closeEv, ec);
     }
     return;
 }
@@ -519,7 +519,7 @@ void nc_stream_do_read(struct nc_stream_context* stream)
     if (!stream->readAllEv && !stream->readSomeEv) {
         // data available but no one wants it
         NABTO_LOG_TRACE(LOG, "Stream do read with no read future");
-    } else if (!stream->isVirtual) {
+    } else {
         size_t readen = 0;
         nabto_stream_status status = nabto_stream_read_buffer(&stream->stream, (uint8_t*)stream->readBuffer, stream->readBufferLength, &readen);
         if (status == NABTO_STREAM_STATUS_OK) {
@@ -544,8 +544,6 @@ void nc_stream_do_read(struct nc_stream_context* stream)
         } else {
             nc_stream_resolve_read(stream, nc_stream_status_to_ec(status));
         }
-    } else {
-        nc_virtual_stream_server_read(stream);
     }
 }
 void nc_stream_do_write_all(struct nc_stream_context* stream)
@@ -650,11 +648,8 @@ void nc_stream_stop(struct nc_stream_context* stream)
         struct np_platform* pl = stream->pl;
         np_event_queue_cancel_event(&pl->eq, stream->timer);
     }
-    if (stream->isVirtual && stream->virt.openedEv != NULL) {
-        // The stream is stopped before it was accepted, e.g. there is no
-        // listener or the application freed it without accepting it.
-        np_completion_event_resolve(stream->virt.openedEv, NABTO_EC_STOPPED);
-        stream->virt.openedEv = NULL;
+    if (stream->isVirtual) {
+        nc_virtual_stream_server_stopped(stream);
     }
     if (stream->acceptEv) {
         np_completion_event_resolve(stream->acceptEv, NABTO_EC_ABORTED);
