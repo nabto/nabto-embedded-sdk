@@ -1381,4 +1381,138 @@ BOOST_AUTO_TEST_CASE(coap_pwd_auth_connection_freed_before_password, *boost::uni
     nabto_device_future_free(fut);
 }
 
+// Executing a request again replaced the first core request, which was
+// leaked.
+BOOST_AUTO_TEST_CASE(execute_coap_twice, *boost::unit_test::timeout(60))
+{
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            nabto_device_coap_response_set_code(req, 205);
+            nabto_device_coap_response_ready(req);
+            nabto_device_coap_request_free(req);
+        }
+    });
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+
+    NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_GET, "/hello/world");
+    BOOST_REQUIRE(req != NULL);
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_coap_request_execute(req, fut);
+    BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_OK);
+
+    nabto_device_virtual_coap_request_execute(req, fut);
+    BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_INVALID_STATE);
+
+    // The first response is still available.
+    uint16_t status = 0;
+    BOOST_TEST(nabto_device_virtual_coap_request_get_response_status_code(req, &status) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(status == 205);
+
+    nabto_device_virtual_coap_request_free(req);
+    nabto_device_future_free(fut);
+}
+
+// The future given to close was never resolved.
+BOOST_AUTO_TEST_CASE(connection_close_resolves_future, *boost::unit_test::timeout(60))
+{
+    nabto::test::TestDevice td;
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_connection_close(conn, fut);
+    BOOST_TEST(nabto_device_future_timed_wait(fut, 2000) == NABTO_DEVICE_EC_NOT_IMPLEMENTED);
+    nabto_device_future_free(fut);
+}
+
+BOOST_AUTO_TEST_CASE(fingerprints_must_be_64_hex_characters)
+{
+    const std::string fp = "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    nabto::test::TestDevice td;
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+    BOOST_TEST(nabto_device_virtual_connection_set_client_fingerprint(conn, fp.c_str()) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_virtual_connection_set_device_fingerprint(conn, fp.c_str()) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_virtual_connection_set_client_fingerprint(conn, fp.substr(1).c_str()) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_virtual_connection_set_device_fingerprint(conn, fp.substr(1).c_str()) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    std::string notHex = fp;
+    notHex[0] = 'x';
+    BOOST_TEST(nabto_device_virtual_connection_set_client_fingerprint(conn, notHex.c_str()) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_virtual_connection_set_device_fingerprint(conn, notHex.c_str()) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+}
+
+// A request and a response without payload or content format behave as on
+// a real connection, and the getters return NO_DATA as documented.
+BOOST_AUTO_TEST_CASE(coap_without_payload_or_content_format, *boost::unit_test::timeout(60))
+{
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            void* payload = NULL;
+            size_t payloadLength = 0;
+            BOOST_TEST(nabto_device_coap_request_get_payload(req, &payload, &payloadLength) != NABTO_DEVICE_EC_OK);
+            uint16_t cf = 0;
+            BOOST_TEST(nabto_device_coap_request_get_content_format(req, &cf) != NABTO_DEVICE_EC_OK);
+            nabto_device_coap_response_set_code(req, 205);
+            nabto_device_coap_response_ready(req);
+            nabto_device_coap_request_free(req);
+        }
+    });
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+
+    NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_GET, "/hello/world");
+    BOOST_REQUIRE(req != NULL);
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_coap_request_execute(req, fut);
+    BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_OK);
+
+    uint16_t cf = 0;
+    BOOST_TEST(nabto_device_virtual_coap_request_get_response_content_format(req, &cf) == NABTO_DEVICE_EC_NO_DATA);
+    void* payload = NULL;
+    size_t payloadLength = 0;
+    BOOST_TEST(nabto_device_virtual_coap_request_get_response_payload(req, &payload, &payloadLength) == NABTO_DEVICE_EC_NO_DATA);
+
+    nabto_device_virtual_coap_request_free(req);
+    nabto_device_future_free(fut);
+}
+
+// Setting the response payload again, or sending an error response after
+// setting it, leaked the first payload.
+BOOST_AUTO_TEST_CASE(coap_response_payload_replaced, *boost::unit_test::timeout(60))
+{
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            const char* name = nabto_device_coap_request_get_parameter(req, "name");
+            nabto_device_coap_response_set_payload(req, "first", 5);
+            if (std::string(name) == "error") {
+                nabto_device_coap_error_response(req, 400, "bad");
+            } else {
+                nabto_device_coap_response_set_payload(req, "second", 6);
+                nabto_device_coap_response_set_code(req, 205);
+                nabto_device_coap_response_ready(req);
+            }
+            nabto_device_coap_request_free(req);
+        }
+    });
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+
+    auto check = [&](const char* path, uint16_t expectStatus, const std::string& expectPayload) {
+        NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_GET, path);
+        BOOST_REQUIRE(req != NULL);
+        NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+        nabto_device_virtual_coap_request_execute(req, fut);
+        BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_OK);
+        uint16_t status = 0;
+        BOOST_TEST(nabto_device_virtual_coap_request_get_response_status_code(req, &status) == NABTO_DEVICE_EC_OK);
+        BOOST_TEST(status == expectStatus);
+        void* payload = NULL;
+        size_t payloadLength = 0;
+        BOOST_TEST(nabto_device_virtual_coap_request_get_response_payload(req, &payload, &payloadLength) == NABTO_DEVICE_EC_OK);
+        BOOST_TEST(std::string((const char*)payload, payloadLength) == expectPayload);
+        nabto_device_virtual_coap_request_free(req);
+        nabto_device_future_free(fut);
+    };
+    check("/hello/ok", 205, "second");
+    check("/hello/error", 400, "bad");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

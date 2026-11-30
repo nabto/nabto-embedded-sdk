@@ -40,13 +40,6 @@ struct nabto_device_virtual_stream {
     struct np_ref ref;
 };
 
-struct nabto_device_virtual_coap_response {
-    void* payload;
-    size_t payloadSize;
-    uint16_t contentFormat;
-    uint16_t statusCode;
-};
-
 struct nabto_device_virtual_coap_request {
     struct nabto_device_virtual_connection* connection;
     struct nabto_device_future* future;
@@ -56,7 +49,7 @@ struct nabto_device_virtual_coap_request {
     const char** segments;
     void* payload;
     size_t payloadSize;
-    uint16_t contentFormat;
+    int32_t contentFormat; // -1 until it is set
     bool responseReady;
 };
 
@@ -122,28 +115,26 @@ nabto_device_virtual_connection_free(NabtoDeviceVirtualConnection* connection)
 void NABTO_DEVICE_API
 nabto_device_virtual_connection_close(NabtoDeviceVirtualConnection* connection, NabtoDeviceFuture* future)
 {
-    (void)connection;
-    (void)future;
-    // TODO: does this do anything?
+    struct nabto_device_virtual_connection* conn = (struct nabto_device_virtual_connection*)connection;
+    struct nabto_device_future* fut = (struct nabto_device_future*)future;
+    nabto_device_threads_mutex_lock(conn->dev->eventMutex);
+    nabto_device_future_reset(fut);
+    // The connection is closed when it is freed.
+    nabto_device_future_resolve(fut, NABTO_DEVICE_EC_NOT_IMPLEMENTED);
+    nabto_device_threads_mutex_unlock(conn->dev->eventMutex);
 }
 
 NabtoDeviceError NABTO_DEVICE_API
 nabto_device_virtual_connection_set_device_fingerprint(NabtoDeviceVirtualConnection* connection, const char* fp)
 {
     struct nabto_device_virtual_connection* conn = (struct nabto_device_virtual_connection*)connection;
-    if (strlen(fp) != 64) {
-        return NABTO_DEVICE_EC_INVALID_ARGUMENT;
-    }
-    uint8_t* fpBin = (uint8_t*)np_calloc(1, 32);
-
-    if (!np_hex_to_data(fp, fpBin, 32)) {
-        np_free(fpBin);
+    uint8_t fpBin[32];
+    if (strlen(fp) != 64 || !np_hex_to_data(fp, fpBin, sizeof(fpBin))) {
         return NABTO_DEVICE_EC_INVALID_ARGUMENT;
     }
     nabto_device_threads_mutex_lock(conn->dev->eventMutex);
     np_error_code ec = nc_virtual_connection_set_device_fingerprint(conn->connection->connectionImplCtx, fpBin);
     nabto_device_threads_mutex_unlock(conn->dev->eventMutex);
-    np_free(fpBin);
     return nabto_device_error_core_to_api(ec);
 }
 
@@ -151,16 +142,13 @@ NabtoDeviceError NABTO_DEVICE_API
 nabto_device_virtual_connection_set_client_fingerprint(NabtoDeviceVirtualConnection* connection, const char* fp)
 {
     struct nabto_device_virtual_connection* conn = (struct nabto_device_virtual_connection*)connection;
-    uint8_t* fpBin = (uint8_t*)np_calloc(1, 32);
-
-    if (!np_hex_to_data(fp, fpBin, 32)) {
-        np_free(fpBin);
+    uint8_t fpBin[32];
+    if (strlen(fp) != 64 || !np_hex_to_data(fp, fpBin, sizeof(fpBin))) {
         return NABTO_DEVICE_EC_INVALID_ARGUMENT;
     }
     nabto_device_threads_mutex_lock(conn->dev->eventMutex);
     np_error_code ec = nc_virtual_connection_set_client_fingerprint(conn->connection->connectionImplCtx, fpBin);
     nabto_device_threads_mutex_unlock(conn->dev->eventMutex);
-    np_free(fpBin);
     return nabto_device_error_core_to_api(ec);
 }
 
@@ -201,7 +189,7 @@ nabto_device_connection_get_device_fingerprint(NabtoDevice* device, NabtoDeviceC
         struct nc_connection* connection = nc_device_connection_from_ref(&dev->core, ref);
 
         if (connection == NULL || !nc_connection_get_device_fingerprint(connection, deviceFingerprint)) {
-            ec = NABTO_EC_INVALID_CONNECTION;
+            ec = NABTO_DEVICE_EC_INVALID_CONNECTION;
         } else {
             // np_data_to_hex does not NUL terminate, calloc zeroes the extra byte.
             char* fp = np_calloc(1, 2 * sizeof(deviceFingerprint) + 1);
@@ -230,12 +218,12 @@ nabto_device_virtual_coap_request_new(NabtoDeviceVirtualConnection* connection, 
     struct nabto_device_virtual_coap_request* virReq = np_calloc(1, sizeof(struct nabto_device_virtual_coap_request));
 
     if (virReq == NULL) {
-        np_free(virReq);
         return NULL;
     }
 
     virReq->connection = conn;
     virReq->responseReady = false;
+    virReq->contentFormat = -1;
     virReq->method = nabto_device_coap_method_to_code(method);
     virReq->path = nn_strdup(path, np_allocator_get());
     if (virReq->path == NULL) {
@@ -324,6 +312,13 @@ void NABTO_DEVICE_API nabto_device_virtual_coap_request_execute(NabtoDeviceVirtu
     nabto_device_threads_mutex_lock(dev->eventMutex);
     struct nabto_device_future* fut = (struct nabto_device_future*)future;
     nabto_device_future_reset(fut);
+    if (req->apiReq.req != NULL) {
+        // A request is executed once. Executing it again replaced the first
+        // core request, which was leaked.
+        nabto_device_future_resolve(fut, NABTO_DEVICE_EC_INVALID_STATE);
+        nabto_device_threads_mutex_unlock(dev->eventMutex);
+        return;
+    }
 
     req->future = fut;
     req->apiReq.req = nc_coap_server_create_virtual_request(&dev->core.coapServer, req->connection->connection, req->method, req->segments, req->payload, req->payloadSize, req->contentFormat, &response_handler, req);
@@ -367,7 +362,7 @@ nabto_device_virtual_coap_request_get_response_content_format(NabtoDeviceVirtual
         *contentFormat = (uint16_t)cf;
         return NABTO_DEVICE_EC_OK;
     }
-    return NABTO_DEVICE_EC_UNKNOWN;
+    return NABTO_DEVICE_EC_NO_DATA;
 }
 
 NabtoDeviceError NABTO_DEVICE_API
@@ -383,7 +378,7 @@ nabto_device_virtual_coap_request_get_response_payload(NabtoDeviceVirtualCoapReq
     nc_coap_server_response_get_payload(req->apiReq.req, payload, payloadLength);
     nabto_device_threads_mutex_unlock(dev->eventMutex);
     if (*payload == NULL) {
-        return NABTO_DEVICE_EC_UNKNOWN;
+        return NABTO_DEVICE_EC_NO_DATA;
     }
     return NABTO_DEVICE_EC_OK;
 }
