@@ -17,7 +17,7 @@
   FetchContent_Declare(
     Libevent
     GIT_REPOSITORY https://github.com/libevent/libevent.git
-    GIT_TAG        d82464a277d0f42703702c4dfd9af6af38595a83
+    GIT_TAG        df3ecad3a040fd6d4fad4287defe113395de6fd7 # release-2.2.2-alpha
     PATCH_COMMAND  ${libevent_patch_command}
     OVERRIDE_FIND_PACKAGE
   )
