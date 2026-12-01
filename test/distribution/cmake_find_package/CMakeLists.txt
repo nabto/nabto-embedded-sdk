@@ -18,7 +18,7 @@ ExternalProject_Add(
 ExternalProject_Add(
   Libevent
   GIT_REPOSITORY https://github.com/libevent/libevent.git
-  GIT_TAG        7f23b5b5aa61f5496627c2651fd6d8185f34ffde
+  GIT_TAG        d82464a277d0f42703702c4dfd9af6af38595a83
   CMAKE_ARGS -DEVENT__LIBRARY_TYPE=static -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
   BUILD_ALWAYS ON
 )

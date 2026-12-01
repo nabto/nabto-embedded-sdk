@@ -116,9 +116,9 @@ if (DEVICE_BUILD_TESTS)
     set(BOOST_INCLUDE_LIBRARIES asio system test)
     FetchContent_Declare(
       Boost
-      URL https://github.com/boostorg/boost/releases/download/boost-1.85.0/boost-1.85.0-cmake.tar.xz
+      URL https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz
       #GIT_REPOSITORY https://github.com/boostorg/boost.git
-      #GIT_TAG boost-1.85.0
+      #GIT_TAG boost-1.92.0
       OVERRIDE_FIND_PACKAGE
     )
     FetchContent_MakeAvailable(Boost)
