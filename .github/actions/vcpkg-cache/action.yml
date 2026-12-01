@@ -24,7 +24,7 @@ runs:
         echo "VCPKG_BINARY_SOURCES=clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite" >> "$GITHUB_ENV"
 
     - name: Restore vcpkg binary cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ github.workspace }}/vcpkg-binary-cache
         key: ${{ steps.key.outputs.prefix }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'build-scripts/vcpkg/**') }}

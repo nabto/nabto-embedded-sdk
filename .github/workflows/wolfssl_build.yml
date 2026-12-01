@@ -24,7 +24,7 @@ jobs:
         cli-only: [0, 1]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
         fetch-depth: 0
@@ -34,7 +34,7 @@ jobs:
     # below builds it again.
     - name: Restore wolfssl
       id: wolfssl-cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/wolfssl-install
         key: wolfssl-v5.5.1-stable-${{ runner.os }}-ubuntu-22.04-${{ hashFiles('.github/workflows/wolfssl_build.yml') }}

@@ -22,7 +22,7 @@ jobs:
         distribution_test: [cmake_fetchcontent, cmake_find_package, direct_link_gcc, vcpkg_example]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
