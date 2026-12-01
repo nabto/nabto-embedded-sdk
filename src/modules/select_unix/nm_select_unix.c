@@ -104,10 +104,14 @@ void nm_select_unix_read(struct nm_select_unix* ctx, int nfds)
     NABTO_LOG_TRACE(LOG, "read: %i", nfds);
 
     if (FD_ISSET(ctx->pipefd[0], &ctx->readFds)) {
-        (void)read(ctx->pipefd[0], &one, 1);
+        if (read(ctx->pipefd[0], &one, 1) < 0) {
+            NABTO_LOG_ERROR(LOG, "Failed to read from notify pipe: (%i) '%s'", errno, strerror(errno));
+        }
     }
     if (FD_ISSET(ctx->pipefd[1], &ctx->readFds)) {
-        (void)read(ctx->pipefd[1], &one, 1);
+        if (read(ctx->pipefd[1], &one, 1) < 0) {
+            NABTO_LOG_ERROR(LOG, "Failed to read from notify pipe: (%i) '%s'", errno, strerror(errno));
+        }
     }
 
     nm_select_unix_udp_handle_select(ctx, nfds);
@@ -138,7 +142,9 @@ void build_fd_sets(struct nm_select_unix* ctx)
 
 void nm_select_unix_notify(struct nm_select_unix* ctx)
 {
-    (void)write(ctx->pipefd[1], "1", 1);
+    if (write(ctx->pipefd[1], "1", 1) < 0) {
+        NABTO_LOG_ERROR(LOG, "Failed to write to notify pipe: (%i) '%s'", errno, strerror(errno));
+    }
 }
 
 void* network_thread(void* data)
