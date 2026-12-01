@@ -92,7 +92,9 @@ void read_push_trigger(NabtoDevice* device, struct nm_iam* iam)
             printf("[a] alert category\n");
             printf("[q] Close the device and quit\n");
         }
-        (void)scanf("%c", &cat);
+        if (scanf("%c", &cat) != 1) {
+            return;
+        }
         if (cat == 'i') {
             send_notification_to_category(device, iam, "Info");
         } else if (cat == 'w') {

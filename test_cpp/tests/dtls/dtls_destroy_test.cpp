@@ -16,8 +16,10 @@
 
 #include <boost/asio.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <stdlib.h>
@@ -177,7 +179,9 @@ std::vector<uint8_t> clientHelloWithoutCommonCipherSuite()
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence_number
         0x00, (uint8_t)handshake.size()     // length
     };
-    record.insert(record.end(), handshake.begin(), handshake.end());
+    // std::back_inserter instead of insert() avoids a false positive
+    // -Wstringop-overread from GCC 11.
+    std::copy(handshake.begin(), handshake.end(), std::back_inserter(record));
     return record;
 }
 
