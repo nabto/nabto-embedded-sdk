@@ -95,6 +95,8 @@ int main(int argc, char** argv)
         nabto_device_set_product_id(device, args.productId) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_device_id(device, args.deviceId) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_local_port(device, args.localPort) != NABTO_DEVICE_EC_OK ||
+        // A free p2p port, such that several devices can run at a time.
+        nabto_device_set_p2p_port(device, 0) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_basestation_attach(device, false) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_log_level(device, args.logLevel) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_log_std_out_callback(device) != NABTO_DEVICE_EC_OK) {
