@@ -32,7 +32,8 @@ struct nc_coap_server_request;
 
 /**
  * The largest udp payload the device receives on a flow, the device's
- * MaxDatagramSize.
+ * MaxDatagramSize, by default and at most. The device also limits what it
+ * reads from a service to this value, as a memory bound.
  */
 #define NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE 2048
 #define NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE 65507
@@ -123,6 +124,9 @@ struct nm_udp_tunnel_flow {
 
     struct nm_udp_tunnel_reassembler reassembler;
     size_t peerMaxDatagramSize;
+    // The device's MaxDatagramSize told to the client when the flow was
+    // created.
+    size_t maxDatagramSize;
 
     // The idle timeout told to the client when the flow was created.
     uint32_t idleTimeoutMs;
@@ -173,6 +177,15 @@ np_error_code nm_udp_tunnel_limit_flows_by_type(struct nm_udp_tunnels* tunnels, 
  *         changed.
  */
 np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds);
+
+/**
+ * Set the MaxDatagramSize of flows created from now on, 1 to
+ * NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE bytes.
+ *
+ * @retval NABTO_EC_INVALID_ARGUMENT  The value is out of range, nothing is
+ *         changed.
+ */
+np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnels, size_t maxDatagramSize);
 
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service(struct nm_udp_tunnels* tunnels, const char* id);
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service_by_weak_ptr(struct nm_udp_tunnels* tunnels, void* weakPtr);

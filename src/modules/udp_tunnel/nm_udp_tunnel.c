@@ -74,6 +74,15 @@ np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, ui
     return NABTO_EC_OK;
 }
 
+np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnels, size_t maxDatagramSize)
+{
+    if (maxDatagramSize < 1 || maxDatagramSize > NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
+    tunnels->maxDatagramSize = maxDatagramSize;
+    return NABTO_EC_OK;
+}
+
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)
 {
     // An empty id cannot be addressed, a CoAP path drops empty segments.

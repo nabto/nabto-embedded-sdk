@@ -9,6 +9,7 @@
 #include <core/nc_packet.h>
 #include <core/nc_protocol_defines.h>
 #include <modules/udp_tunnel/nm_udp_tunnel.h>
+#include <modules/udp_tunnel/nm_udp_tunnel_codec.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_coap.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_flow.h>
 #include <platform/np_allocator.h>
@@ -16,6 +17,7 @@
 #include <nabto/nabto_device_experimental.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
+#include <platform/np_timestamp_wrapper.h>
 
 #include <util/failing_allocator.hpp>
 #include <util/test_owner.hpp>
@@ -114,6 +116,7 @@ class FlowFixture {
         service_.type = (char*)"udp";
         memset(&connection_, 0, sizeof(connection_));
         connection_.connectionRef = 1;
+        nm_udp_tunnel_reassembler_init(&clientReassembler_, NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE);
         run([this]() {
             nc_datagram_connection_init(&clientConnection_->datagrams, pl_, &FlowFixture::sender, this, &flowTestOwner.ref);
         });
@@ -128,6 +131,7 @@ class FlowFixture {
                 nm_udp_tunnel_flow_close((struct nm_udp_tunnel_flow*)nn_llist_get_item(&it), "test done");
             }
             nc_datagram_connection_deinit(&clientConnection_->datagrams);
+            nm_udp_tunnel_reassembler_deinit(&clientReassembler_);
         });
         // The flows are freed when the platform has resolved their socket
         // operations.
@@ -286,6 +290,14 @@ class FlowFixture {
         self->responded_.set_value(r);
     }
 
+    static void deliveredToClient(const uint8_t* payload, size_t length, void* data)
+    {
+        FlowFixture* self = (FlowFixture*)data;
+        std::lock_guard<std::mutex> lock(self->mutex_);
+        self->toClient_.emplace_back(payload, payload + length);
+        self->sentCondition_.notify_all();
+    }
+
     static np_error_code sender(struct np_dtls_send_context* sendCtx, void* data)
     {
         FlowFixture* self = (FlowFixture*)data;
@@ -294,12 +306,9 @@ class FlowFixture {
         uint64_t port = 0;
         uint8_t portLength = 0;
         if (n > 1 && var_uint_read(p + 1, (uint16_t)(n - 1), &port, &portLength) && n > 1u + portLength) {
-            uint8_t* tunnelPayload = p + 1 + portLength;
-            if (tunnelPayload[0] == 0x00) {
-                std::lock_guard<std::mutex> lock(self->mutex_);
-                self->toClient_.emplace_back(tunnelPayload + 1, p + n);
-                self->sentCondition_.notify_all();
-            }
+            // The client side of the tunnel.
+            uint32_t now = np_timestamp_now_ms(&self->pl_->timestamp);
+            nm_udp_tunnel_reassembler_handle(&self->clientReassembler_, p + 1 + portLength, n - 1 - portLength, now, &FlowFixture::deliveredToClient, self);
         }
         np_completion_event_arm(&sendCtx->ev);
         np_completion_event_resolve(&sendCtx->ev, NABTO_EC_OK);
@@ -321,6 +330,7 @@ class FlowFixture {
     std::mutex mutex_;
     std::condition_variable sentCondition_;
     std::vector<std::vector<uint8_t> > toClient_;
+    struct nm_udp_tunnel_reassembler clientReassembler_;
 };
 
 } // namespace
@@ -508,6 +518,58 @@ BOOST_AUTO_TEST_CASE(api_idle_timeout_is_validated)
     BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 86401) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 3) == NABTO_DEVICE_EC_OK);
+    nabto_device_free(device);
+}
+
+BOOST_AUTO_TEST_CASE(max_datagram_size_setting_is_validated)
+{
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    tunnels.maxDatagramSize = NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE;
+    BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(&tunnels, 0) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(&tunnels, 65508) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(tunnels.maxDatagramSize == (size_t)NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE);
+    BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(&tunnels, 1) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.maxDatagramSize == 1u);
+    BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(&tunnels, 65507) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.maxDatagramSize == 65507u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_uses_the_max_datagram_size_set_before_it_was_created)
+{
+    FlowFixture f;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(f.tunnels(), 16384) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    BOOST_TEST(nlohmann::json::from_cbor(r.payload)["MaxDatagramSize"].get<uint64_t>() == 16384u);
+    uint64_t port = FlowFixture::datagramPort(r);
+
+    // A later change applies to new flows only.
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(f.tunnels(), 2048) == NABTO_EC_OK); });
+    size_t flowMax = 0;
+    f.run([&]() {
+        struct nn_llist_iterator it = nn_llist_begin(&f.tunnels()->flows);
+        flowMax = ((struct nm_udp_tunnel_flow*)nn_llist_get_item(&it))->maxDatagramSize;
+    });
+    BOOST_TEST(flowMax == 16384u);
+
+    // A 3000 byte service reply fits the flow's limit and the client's.
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+    std::vector<uint8_t> reply(3000, 0x03);
+    f.serviceSend(flowEndpoint, reply);
+    BOOST_TEST(f.waitForPayloadToClient(reply));
+}
+
+BOOST_AUTO_TEST_CASE(api_max_datagram_size_is_validated)
+{
+    NabtoDevice* device = nabto_device_new();
+    BOOST_REQUIRE(device != NULL);
+    BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65508) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65507) == NABTO_DEVICE_EC_OK);
     nabto_device_free(device);
 }
 

@@ -296,6 +296,26 @@ nabto_device_limit_udp_tunnel_flows(NabtoDevice* device, const char* serviceType
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
 nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds);
 
+/**
+ * Set the MaxDatagramSize of the device for udp tunnel flows: the largest
+ * udp payload a client may send to the device on a flow. The device also
+ * reads at most this many bytes of a reply from a service, a larger reply is
+ * dropped, as a bound on its memory. The client is told the value when it
+ * creates a flow, so a new value applies to flows created afterwards. The
+ * default is 2048 bytes.
+ *
+ * A flow holds buffers of up to this many bytes for its service socket and
+ * its reassemblies, so the memory of a flow grows with the value.
+ *
+ * @param device [in]           The device instance.
+ * @param maxDatagramSize [in]  1 to 65507 bytes.
+ * @retval NABTO_DEVICE_EC_OK if the size is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if the size is out of range, the
+ *         size is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDatagramSize);
+
 
 #ifdef __cplusplus
 } // extern c #endif

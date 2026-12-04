@@ -30,7 +30,8 @@ enum {
     OPTION_SERVICE,
     OPTION_DENY,
     OPTION_FLOW_LIMIT,
-    OPTION_IDLE_TIMEOUT
+    OPTION_IDLE_TIMEOUT,
+    OPTION_MAX_DATAGRAM_SIZE
 };
 
 struct service {
@@ -58,6 +59,8 @@ struct args {
     size_t flowLimitsSize;
     // 0 keeps the default.
     uint32_t idleTimeout;
+    // 0 keeps the default.
+    size_t maxDatagramSize;
 };
 
 static NabtoDevice* device = NULL;
@@ -127,6 +130,14 @@ int main(int argc, char** argv)
         ec = nabto_device_set_udp_tunnel_idle_timeout(device, args.idleTimeout);
         if (ec != NABTO_DEVICE_EC_OK) {
             printf("Could not set the udp tunnel idle timeout. %s" NEWLINE, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+    }
+
+    if (args.maxDatagramSize != 0) {
+        ec = nabto_device_set_udp_tunnel_max_datagram_size(device, args.maxDatagramSize);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not set the udp tunnel MaxDatagramSize. %s" NEWLINE, nabto_device_error_get_message(ec));
             goto cleanup;
         }
     }
@@ -201,6 +212,7 @@ void print_help(const char* name)
     printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
     printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
     printf("  --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120)." NEWLINE);
+    printf("  --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048)." NEWLINE);
 }
 
 bool is_allowed(NabtoDeviceAuthorizationRequest* request, struct args* args)
@@ -290,6 +302,7 @@ bool parse_args(int argc, char** argv, struct args* args)
     const char x7s[] = "";  const char* x7l[] = { "deny", 0 };
     const char x8s[] = "";  const char* x8l[] = { "flow-limit", 0 };
     const char x9s[] = "";  const char* x9l[] = { "idle-timeout", 0 };
+    const char x10s[] = ""; const char* x10l[] = { "max-datagram-size", 0 };
 
     const struct { int k; int f; const char *s; const char*const* l; } opts[] = {
         { OPTION_HELP, GOPT_NOARG, x1s, x1l },
@@ -301,6 +314,7 @@ bool parse_args(int argc, char** argv, struct args* args)
         { OPTION_DENY, GOPT_ARG | GOPT_REPEAT, x7s, x7l },
         { OPTION_FLOW_LIMIT, GOPT_ARG | GOPT_REPEAT, x8s, x8l },
         { OPTION_IDLE_TIMEOUT, GOPT_ARG, x9s, x9l },
+        { OPTION_MAX_DATAGRAM_SIZE, GOPT_ARG, x10s, x10l },
         {0,0,0,0}
     };
 
@@ -352,6 +366,16 @@ bool parse_args(int argc, char** argv, struct args* args)
             ok = false;
         } else {
             args->idleTimeout = (uint32_t)v;
+        }
+    }
+    if (gopt_arg(options, OPTION_MAX_DATAGRAM_SIZE, &value)) {
+        char* end = NULL;
+        unsigned long v = strtoul(value, &end, 10);
+        if (*value == '\0' || *end != '\0' || v < 1 || v > 65507) {
+            printf("Invalid --max-datagram-size %s" NEWLINE, value);
+            ok = false;
+        } else {
+            args->maxDatagramSize = (size_t)v;
         }
     }
     // The strings point into argv, so the options can be freed.

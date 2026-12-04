@@ -94,11 +94,12 @@ np_error_code nm_udp_tunnel_flow_start(struct nm_udp_tunnels* tunnels, struct nm
     flow->serviceEndpoint.port = service->port;
     flow->peerMaxDatagramSize = peerMaxDatagramSize;
     flow->idleTimeoutMs = tunnels->idleTimeoutMs;
-    nm_udp_tunnel_reassembler_init(&flow->reassembler, tunnels->maxDatagramSize);
+    flow->maxDatagramSize = tunnels->maxDatagramSize;
+    nm_udp_tunnel_reassembler_init(&flow->reassembler, flow->maxDatagramSize);
 
     // Udp payloads from the service are limited by both ends, one more byte
     // shows that a packet was larger and truncated by the socket.
-    size_t limit = peerMaxDatagramSize < tunnels->maxDatagramSize ? peerMaxDatagramSize : tunnels->maxDatagramSize;
+    size_t limit = peerMaxDatagramSize < flow->maxDatagramSize ? peerMaxDatagramSize : flow->maxDatagramSize;
     flow->recvBufferSize = limit + 1;
 
     struct np_event_queue* eq = &pl->eq;
@@ -203,7 +204,7 @@ void bound(np_error_code ec, void* userData)
         nm_udp_tunnel_flow_close(flow, "failed");
         return;
     }
-    if (!nm_udp_tunnel_coap_respond_flow_created(request, flow->listener.port, flow->tunnels->maxDatagramSize, flow->idleTimeoutMs / 1000)) {
+    if (!nm_udp_tunnel_coap_respond_flow_created(request, flow->listener.port, flow->maxDatagramSize, flow->idleTimeoutMs / 1000)) {
         // The client got 5.00 and does not know the port, the flow would
         // only hold its quota until the idle timeout.
         NABTO_LOG_ERROR(LOG, "Could not answer a udp tunnel flow creation");
