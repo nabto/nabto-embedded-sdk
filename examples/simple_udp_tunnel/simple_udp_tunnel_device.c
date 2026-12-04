@@ -73,6 +73,8 @@ struct args {
 };
 
 static NabtoDevice* device = NULL;
+// Set by the signal handler, the main loop closes the device.
+static volatile sig_atomic_t interrupted = 0;
 
 static void signal_handler(int s);
 static bool parse_args(int argc, char** argv, struct args* args);
@@ -181,7 +183,22 @@ int main(int argc, char** argv)
 
     while (true) {
         nabto_device_listener_new_authorization_request(authorizationListener, future, &authorizationRequest);
-        ec = nabto_device_future_wait(future);
+        // The timeout lets the loop see a signal.
+        while ((ec = nabto_device_future_timed_wait(future, 200)) == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED && !interrupted) {
+        }
+        if (ec == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
+            NabtoDeviceFuture* closeFuture = nabto_device_future_new(device);
+            if (closeFuture != NULL) {
+                nabto_device_close(device, closeFuture);
+                nabto_device_future_wait(closeFuture);
+                nabto_device_future_free(closeFuture);
+            }
+            // Also stops the authorization listener, which resolves the
+            // future.
+            nabto_device_stop(device);
+            nabto_device_future_wait(future);
+            break;
+        }
         if (ec != NABTO_DEVICE_EC_OK) {
             break;
         }
@@ -204,12 +221,8 @@ cleanup:
 void signal_handler(int s)
 {
     (void)s;
-    NabtoDeviceFuture* future = nabto_device_future_new(device);
-    nabto_device_close(device, future);
-    nabto_device_future_wait(future);
-    nabto_device_future_free(future);
-    // also stops the authorization listener.
-    nabto_device_stop(device);
+    // Only async signal safe work here, the main loop closes the device.
+    interrupted = 1;
 }
 
 void print_help(const char* name)
