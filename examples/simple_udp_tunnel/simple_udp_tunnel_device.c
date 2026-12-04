@@ -1,7 +1,9 @@
 #include <nabto/nabto_device.h>
 #include <nabto/nabto_device_experimental.h>
 
+#include <apps/common/string_file.h>
 #include <gopt/gopt.h>
+#include <modules/fs/posix/nm_fs_posix.h>
 
 #include <signal.h>
 #include <stdio.h>
@@ -16,6 +18,10 @@
  * The device does not attach to the basestation, clients reach it with a
  * direct candidate on its local port. When it is ready it prints the lines
  * "LocalPort: <port>" and "Fingerprint: <hex>" followed by "READY".
+ *
+ * Like the other examples it keeps its private key in the file device.key in
+ * the current directory. The key is created the first time the device starts
+ * there, so the fingerprint stays the same from then on.
  *
  * It allows every authorization request, except GetService and Connect for
  * the services given with the test option --deny, so any client which can
@@ -72,11 +78,14 @@ struct args {
     size_t maxDatagramSize;
 };
 
+static const char* keyFile = "device.key";
+
 static NabtoDevice* device = NULL;
 // Set by the signal handler, the main loop closes the device.
 static volatile sig_atomic_t interrupted = 0;
 
 static void signal_handler(int s);
+static bool load_or_create_private_key(void);
 static bool parse_args(int argc, char** argv, struct args* args);
 static void print_help(const char* name);
 static bool parse_service(const char* s, struct service* service);
@@ -95,7 +104,6 @@ int main(int argc, char** argv)
     NabtoDeviceFuture* future = NULL;
     NabtoDeviceListener* authorizationListener = NULL;
     NabtoDeviceAuthorizationRequest* authorizationRequest = NULL;
-    char* privateKey = NULL;
     char* fingerprint = NULL;
     int status = 1;
 
@@ -111,9 +119,11 @@ int main(int argc, char** argv)
         goto cleanup;
     }
 
-    if (nabto_device_create_private_key(device, &privateKey) != NABTO_DEVICE_EC_OK ||
-        nabto_device_set_private_key(device, privateKey) != NABTO_DEVICE_EC_OK ||
-        nabto_device_set_product_id(device, args.productId) != NABTO_DEVICE_EC_OK ||
+    if (!load_or_create_private_key()) {
+        goto cleanup;
+    }
+
+    if (nabto_device_set_product_id(device, args.productId) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_device_id(device, args.deviceId) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_local_port(device, args.localPort) != NABTO_DEVICE_EC_OK ||
         // A free p2p port, such that several devices can run at a time.
@@ -214,12 +224,43 @@ int main(int argc, char** argv)
 
 cleanup:
     nabto_device_stop(device);
-    nabto_device_string_free(privateKey);
     nabto_device_string_free(fingerprint);
     nabto_device_listener_free(authorizationListener);
     nabto_device_future_free(future);
     nabto_device_free(device);
     return status;
+}
+
+bool load_or_create_private_key(void)
+{
+    struct nm_fs fsImpl = nm_fs_posix_get_impl();
+    char* privateKey = NULL;
+    if (!string_file_exists(&fsImpl, keyFile)) {
+        NabtoDeviceError ec = nabto_device_create_private_key(device, &privateKey);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not create a private key: %s" NEWLINE, nabto_device_error_get_message(ec));
+            return false;
+        }
+        bool saved = string_file_save(&fsImpl, keyFile, privateKey);
+        nabto_device_string_free(privateKey);
+        privateKey = NULL;
+        if (!saved) {
+            printf("Could not save the private key to the file %s" NEWLINE, keyFile);
+            return false;
+        }
+    }
+
+    if (!string_file_load(&fsImpl, keyFile, &privateKey)) {
+        printf("Could not load the private key from the file %s" NEWLINE, keyFile);
+        return false;
+    }
+    NabtoDeviceError ec = nabto_device_set_private_key(device, privateKey);
+    free(privateKey);
+    if (ec != NABTO_DEVICE_EC_OK) {
+        printf("Could not use the private key in the file %s: %s" NEWLINE, keyFile, nabto_device_error_get_message(ec));
+        return false;
+    }
+    return true;
 }
 
 void signal_handler(int s)

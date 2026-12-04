@@ -25,8 +25,10 @@ candidate on its local port. It allows every authorization request, so any
 client which can reach the device can use its services. A real device
 decides with its IAM policies, as the
 [tcp tunnel device app](../../apps/tcp_tunnel_device) does for tcp tunnels.
-The device creates a new private key, and so a new fingerprint, every time
-it starts.
+Like the other examples the device keeps its private key in the file
+`device.key` in the current directory. It creates the key the first time it
+starts there, so the fingerprint stays the same on every later start from
+that directory.
 
 ## Building
 
