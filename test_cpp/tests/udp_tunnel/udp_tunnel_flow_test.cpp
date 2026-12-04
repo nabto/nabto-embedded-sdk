@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <algorithm>
 #include <condition_variable>
 #include <functional>
 #include <future>
@@ -267,6 +268,12 @@ class FlowFixture {
         });
     }
 
+    std::vector<std::vector<uint8_t> > payloadsToClient()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return toClient_;
+    }
+
     static uint64_t datagramPort(const Response& r)
     {
         auto info = nlohmann::json::from_cbor(r.payload);
@@ -352,6 +359,34 @@ BOOST_AUTO_TEST_CASE(flow_forwards_both_ways)
     std::vector<uint8_t> reply = { 'r', 'e', 'p', 'l', 'y' };
     f.serviceSend(flowEndpoint, reply);
     BOOST_TEST(f.waitForPayloadToClient(reply));
+}
+
+BOOST_AUTO_TEST_CASE(flow_forwards_only_packets_from_the_service)
+{
+    // The flow socket is bound to the wildcard address of the platform,
+    // dual stack, so the service's IPv4 packets arrive in the IPv4 mapped
+    // IPv6 form. A packet from another port on the same host is dropped.
+    FlowFixture f;
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket other(io, boost::asio::ip::udp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+    std::vector<uint8_t> intruder = { 'o', 't', 'h', 'e', 'r' };
+    std::vector<uint8_t> reply = { 'r', 'e', 'p', 'l', 'y' };
+    // Sent while the event queue is busy, so one wakeup reads both.
+    f.run([&]() {
+        other.send_to(boost::asio::buffer(intruder), flowEndpoint);
+        f.serviceSend(flowEndpoint, reply);
+    });
+    BOOST_TEST(f.waitForPayloadToClient(reply));
+    auto payloads = f.payloadsToClient();
+    BOOST_TEST((std::find(payloads.begin(), payloads.end(), intruder) == payloads.end()));
 }
 
 BOOST_AUTO_TEST_CASE(flow_survives_a_failed_read)
