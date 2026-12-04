@@ -286,9 +286,9 @@ static size_t encode_flow(void* data, uint8_t* buffer, size_t bufferSize)
     return cbor_encoder_get_extra_bytes_needed(&encoder);
 }
 
-bool nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort)
+bool nm_udp_tunnel_coap_respond_flow_created(struct nc_coap_server_request* request, uint64_t datagramPort, uint64_t maxDatagramSize, uint64_t idleTimeoutSeconds)
 {
-    uint64_t values[3] = { datagramPort, tunnels->maxDatagramSize, tunnels->idleTimeoutMs / 1000 };
+    uint64_t values[3] = { datagramPort, maxDatagramSize, idleTimeoutSeconds };
     return respond_cbor(request, NABTO_COAP_CODE(2,01), &encode_flow, values);
 }
 

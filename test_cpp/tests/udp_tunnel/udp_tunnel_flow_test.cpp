@@ -12,6 +12,8 @@
 #include <modules/udp_tunnel/nm_udp_tunnel_coap.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_flow.h>
 #include <platform/np_allocator.h>
+#include <nabto/nabto_device.h>
+#include <nabto/nabto_device_experimental.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
 
@@ -191,6 +193,8 @@ class FlowFixture {
         BOOST_REQUIRE(f.wait_for(waitTimeout) == std::future_status::ready);
         return f.get();
     }
+
+    struct nm_udp_tunnels* tunnels() { return &tunnels_; }
 
     size_t flowCount()
     {
@@ -459,6 +463,52 @@ BOOST_AUTO_TEST_CASE(service_with_empty_id_is_rejected)
     memcpy(address.ip.v4, a4, 4);
     BOOST_TEST(nm_udp_tunnel_service_add(&tunnels, "", "udp", &address, 7) == NABTO_EC_INVALID_ARGUMENT);
     BOOST_TEST(nn_llist_empty(&tunnels.services));
+}
+
+BOOST_AUTO_TEST_CASE(idle_timeout_setting_is_validated)
+{
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    tunnels.idleTimeoutMs = NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS;
+    // 0 would mean that every flow is idle at once, not that it never is.
+    BOOST_TEST(nm_udp_tunnels_set_idle_timeout(&tunnels, 0) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nm_udp_tunnels_set_idle_timeout(&tunnels, NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS + 1) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(tunnels.idleTimeoutMs == (uint32_t)NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS);
+    BOOST_TEST(nm_udp_tunnels_set_idle_timeout(&tunnels, 1) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.idleTimeoutMs == 1000u);
+    BOOST_TEST(nm_udp_tunnels_set_idle_timeout(&tunnels, NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.idleTimeoutMs == (uint32_t)NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS * 1000u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_advertises_the_idle_timeout_set_before_it_was_created)
+{
+    FlowFixture f;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_idle_timeout(f.tunnels(), 7) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    BOOST_TEST(nlohmann::json::from_cbor(r.payload)["IdleTimeout"].get<uint64_t>() == 7u);
+
+    // A later change applies to new flows, the open flow keeps what it
+    // told the client.
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_idle_timeout(f.tunnels(), 9) == NABTO_EC_OK); });
+    uint32_t flowTimeout = 0;
+    f.run([&]() {
+        struct nn_llist_iterator it = nn_llist_begin(&f.tunnels()->flows);
+        flowTimeout = ((struct nm_udp_tunnel_flow*)nn_llist_get_item(&it))->idleTimeoutMs;
+    });
+    BOOST_TEST(flowTimeout == 7000u);
+    FlowFixture::Response second = f.startFlow();
+    BOOST_TEST(nlohmann::json::from_cbor(second.payload)["IdleTimeout"].get<uint64_t>() == 9u);
+}
+
+BOOST_AUTO_TEST_CASE(api_idle_timeout_is_validated)
+{
+    NabtoDevice* device = nabto_device_new();
+    BOOST_REQUIRE(device != NULL);
+    BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 86401) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_idle_timeout(device, 3) == NABTO_DEVICE_EC_OK);
+    nabto_device_free(device);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

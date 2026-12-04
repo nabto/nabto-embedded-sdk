@@ -65,9 +65,13 @@ void nm_udp_tunnels_deinit(struct nm_udp_tunnels* tunnels)
     tunnels->device = NULL;
 }
 
-void nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds)
+np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds)
 {
+    if (seconds < 1 || seconds > NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
     tunnels->idleTimeoutMs = seconds * 1000;
+    return NABTO_EC_OK;
 }
 
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)

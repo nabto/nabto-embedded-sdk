@@ -280,6 +280,22 @@ nabto_device_remove_udp_tunnel_service_metadata(NabtoDevice* device, const char*
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
 nabto_device_limit_udp_tunnel_flows(NabtoDevice* device, const char* serviceType, size_t limit);
 
+/**
+ * Set the idle timeout of udp tunnel flows. A flow without traffic in either
+ * direction for this long is closed. The client is told the value when it
+ * creates a flow, so a new value applies to flows created afterwards. The
+ * default is 120 seconds.
+ *
+ * @param device [in]   The device instance.
+ * @param seconds [in]  The idle timeout, 1 to 86400 seconds (one day). There
+ *                      is no value for no timeout.
+ * @retval NABTO_DEVICE_EC_OK if the timeout is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if seconds is out of range, the
+ *         timeout is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds);
+
 
 #ifdef __cplusplus
 } // extern c #endif

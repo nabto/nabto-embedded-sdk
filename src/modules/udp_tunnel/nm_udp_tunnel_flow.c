@@ -93,6 +93,7 @@ np_error_code nm_udp_tunnel_flow_start(struct nm_udp_tunnels* tunnels, struct nm
     flow->serviceEndpoint.ip = service->address;
     flow->serviceEndpoint.port = service->port;
     flow->peerMaxDatagramSize = peerMaxDatagramSize;
+    flow->idleTimeoutMs = tunnels->idleTimeoutMs;
     nm_udp_tunnel_reassembler_init(&flow->reassembler, tunnels->maxDatagramSize);
 
     // Udp payloads from the service are limited by both ends, one more byte
@@ -202,7 +203,7 @@ void bound(np_error_code ec, void* userData)
         nm_udp_tunnel_flow_close(flow, "failed");
         return;
     }
-    if (!nm_udp_tunnel_coap_respond_flow_created(flow->tunnels, request, flow->listener.port)) {
+    if (!nm_udp_tunnel_coap_respond_flow_created(request, flow->listener.port, flow->tunnels->maxDatagramSize, flow->idleTimeoutMs / 1000)) {
         // The client got 5.00 and does not know the port, the flow would
         // only hold its quota until the idle timeout.
         NABTO_LOG_ERROR(LOG, "Could not answer a udp tunnel flow creation");
@@ -352,7 +353,7 @@ void timer_event(void* userData)
     }
     uint32_t now = np_timestamp_now_ms(&flow->pl->timestamp);
     nm_udp_tunnel_reassembler_expire(&flow->reassembler, now);
-    if (np_timestamp_difference(now, flow->lastActivity) >= (int32_t)flow->tunnels->idleTimeoutMs) {
+    if (np_timestamp_difference(now, flow->lastActivity) >= (int32_t)flow->idleTimeoutMs) {
         nm_udp_tunnel_flow_close(flow, "idle timeout");
         return;
     }
@@ -365,7 +366,7 @@ void timer_event(void* userData)
  */
 void schedule_timer(struct nm_udp_tunnel_flow* flow, uint32_t now)
 {
-    uint32_t deadline = flow->lastActivity + flow->tunnels->idleTimeoutMs;
+    uint32_t deadline = flow->lastActivity + flow->idleTimeoutMs;
     uint32_t expiry = 0;
     if (nm_udp_tunnel_reassembler_next_expiry(&flow->reassembler, &expiry) && np_timestamp_difference(expiry, deadline) < 0) {
         deadline = expiry;

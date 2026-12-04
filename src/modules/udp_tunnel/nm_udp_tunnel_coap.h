@@ -31,7 +31,7 @@ void nm_udp_tunnel_format_address(const struct np_ip_address* address, char* buf
  * false if the response could not be built, the request is then answered
  * with 5.00 and freed.
  */
-bool nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort);
+bool nm_udp_tunnel_coap_respond_flow_created(struct nc_coap_server_request* request, uint64_t datagramPort, uint64_t maxDatagramSize, uint64_t idleTimeoutSeconds);
 
 #ifdef __cplusplus
 } // extern c

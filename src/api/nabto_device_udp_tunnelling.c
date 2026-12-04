@@ -70,3 +70,13 @@ nabto_device_limit_udp_tunnel_flows(NabtoDevice* device, const char* serviceType
     nabto_device_threads_mutex_unlock(dev->eventMutex);
     return nabto_device_error_core_to_api(ec);
 }
+
+NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds)
+{
+    struct nabto_device_context* dev = (struct nabto_device_context*)device;
+    nabto_device_threads_mutex_lock(dev->eventMutex);
+    np_error_code ec = nm_udp_tunnels_set_idle_timeout(&dev->udpTunnels, seconds);
+    nabto_device_threads_mutex_unlock(dev->eventMutex);
+    return nabto_device_error_core_to_api(ec);
+}

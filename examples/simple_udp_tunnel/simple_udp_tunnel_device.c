@@ -29,7 +29,8 @@ enum {
     OPTION_LOG_LEVEL,
     OPTION_SERVICE,
     OPTION_DENY,
-    OPTION_FLOW_LIMIT
+    OPTION_FLOW_LIMIT,
+    OPTION_IDLE_TIMEOUT
 };
 
 struct service {
@@ -55,6 +56,8 @@ struct args {
     size_t denySize;
     struct flow_limit flowLimits[MAX_LIST];
     size_t flowLimitsSize;
+    // 0 keeps the default.
+    uint32_t idleTimeout;
 };
 
 static NabtoDevice* device = NULL;
@@ -116,6 +119,14 @@ int main(int argc, char** argv)
         ec = nabto_device_limit_udp_tunnel_flows(device, args.flowLimits[i].type, args.flowLimits[i].limit);
         if (ec != NABTO_DEVICE_EC_OK) {
             printf("Could not limit the udp tunnel flows. %s" NEWLINE, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+    }
+
+    if (args.idleTimeout != 0) {
+        ec = nabto_device_set_udp_tunnel_idle_timeout(device, args.idleTimeout);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not set the udp tunnel idle timeout. %s" NEWLINE, nabto_device_error_get_message(ec));
             goto cleanup;
         }
     }
@@ -189,6 +200,7 @@ void print_help(const char* name)
     printf("  --service <id:type:host:port>  Add a udp tunnel service, repeatable." NEWLINE);
     printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
     printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
+    printf("  --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120)." NEWLINE);
 }
 
 bool is_allowed(NabtoDeviceAuthorizationRequest* request, struct args* args)
@@ -277,6 +289,7 @@ bool parse_args(int argc, char** argv, struct args* args)
     const char x6s[] = "";  const char* x6l[] = { "service", 0 };
     const char x7s[] = "";  const char* x7l[] = { "deny", 0 };
     const char x8s[] = "";  const char* x8l[] = { "flow-limit", 0 };
+    const char x9s[] = "";  const char* x9l[] = { "idle-timeout", 0 };
 
     const struct { int k; int f; const char *s; const char*const* l; } opts[] = {
         { OPTION_HELP, GOPT_NOARG, x1s, x1l },
@@ -287,6 +300,7 @@ bool parse_args(int argc, char** argv, struct args* args)
         { OPTION_SERVICE, GOPT_ARG | GOPT_REPEAT, x6s, x6l },
         { OPTION_DENY, GOPT_ARG | GOPT_REPEAT, x7s, x7l },
         { OPTION_FLOW_LIMIT, GOPT_ARG | GOPT_REPEAT, x8s, x8l },
+        { OPTION_IDLE_TIMEOUT, GOPT_ARG, x9s, x9l },
         {0,0,0,0}
     };
 
@@ -329,6 +343,16 @@ bool parse_args(int argc, char** argv, struct args* args)
             break;
         }
         args->flowLimitsSize = i + 1;
+    }
+    if (gopt_arg(options, OPTION_IDLE_TIMEOUT, &value)) {
+        char* end = NULL;
+        unsigned long v = strtoul(value, &end, 10);
+        if (*value == '\0' || *end != '\0' || v < 1 || v > 86400) {
+            printf("Invalid --idle-timeout %s" NEWLINE, value);
+            ok = false;
+        } else {
+            args->idleTimeout = (uint32_t)v;
+        }
     }
     // The strings point into argv, so the options can be freed.
     gopt_free(options);

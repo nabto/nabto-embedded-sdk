@@ -45,6 +45,12 @@ struct nc_coap_server_request;
 #define NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS 120000
 
 /**
+ * The largest idle timeout, one day. The flow timer compares 32 bit
+ * millisecond timestamps, which is safe up to 2^31 ms.
+ */
+#define NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS 86400
+
+/**
  * Udp payloads for the service which wait for the socket, for each flow.
  */
 #define NM_UDP_TUNNEL_MAX_SERVICE_SEND_QUEUE 8
@@ -118,6 +124,8 @@ struct nm_udp_tunnel_flow {
     struct nm_udp_tunnel_reassembler reassembler;
     size_t peerMaxDatagramSize;
 
+    // The idle timeout told to the client when the flow was created.
+    uint32_t idleTimeoutMs;
     uint32_t lastActivity;
     struct np_event* timer;
 
@@ -157,10 +165,14 @@ np_error_code nm_udp_tunnel_service_remove_metadata(struct nm_udp_tunnels* tunne
 np_error_code nm_udp_tunnel_limit_flows_by_type(struct nm_udp_tunnels* tunnels, const char* type, size_t limit);
 
 /**
- * Settings which have no public API yet. Seconds are carried as uint32 in
- * CoAP, so the idle timeout is a whole number of seconds.
+ * Set the idle timeout of flows created from now on, 1 to
+ * NM_UDP_TUNNEL_MAX_IDLE_TIMEOUT_SECONDS seconds. It is a whole number of
+ * seconds since the flow response carries seconds.
+ *
+ * @retval NABTO_EC_INVALID_ARGUMENT  The value is out of range, nothing is
+ *         changed.
  */
-void nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds);
+np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds);
 
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service(struct nm_udp_tunnels* tunnels, const char* id);
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service_by_weak_ptr(struct nm_udp_tunnels* tunnels, void* weakPtr);
