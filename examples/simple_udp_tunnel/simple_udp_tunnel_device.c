@@ -15,9 +15,11 @@
  * --service, to clients through udp tunnels. See README.md for a walk-through
  * with the simple udp tunnel client of the client SDK.
  *
- * The device does not attach to the basestation, clients reach it with a
- * direct candidate on its local port. When it is ready it prints the lines
- * "LocalPort: <port>" and "Fingerprint: <hex>" followed by "READY".
+ * Like the other examples the device attaches to the basestation, announces
+ * itself with mDNS and accepts the server connect token "demosct". With
+ * --offline it does neither, clients then reach it with a direct candidate on
+ * its local port. When it is ready it prints the lines "LocalPort: <port>" and
+ * "Fingerprint: <hex>" followed by "READY".
  *
  * Like the other examples it keeps its private key in the file device.key in
  * the current directory. The key is created the first time the device starts
@@ -41,6 +43,7 @@ enum {
     OPTION_PRODUCT_ID,
     OPTION_DEVICE_ID,
     OPTION_LOCAL_PORT,
+    OPTION_OFFLINE,
     OPTION_LOG_LEVEL,
     OPTION_SERVICE,
     OPTION_DENY,
@@ -65,6 +68,8 @@ struct args {
     const char* productId;
     const char* deviceId;
     uint16_t localPort;
+    // No basestation and no mDNS, clients use a direct candidate.
+    bool offline;
     const char* logLevel;
     struct service services[MAX_LIST];
     size_t servicesSize;
@@ -79,13 +84,19 @@ struct args {
 };
 
 static const char* keyFile = "device.key";
+static const char* sct = "demosct";
 
 static NabtoDevice* device = NULL;
+static NabtoDeviceListener* eventListener = NULL;
+static NabtoDeviceFuture* eventFuture = NULL;
+static NabtoDeviceEvent event = 0;
 // Set by the signal handler, the main loop closes the device.
 static volatile sig_atomic_t interrupted = 0;
 
 static void signal_handler(int s);
 static bool load_or_create_private_key(void);
+static void wait_for_device_event(void);
+static void device_event(NabtoDeviceFuture* future, NabtoDeviceError ec, void* data);
 static bool parse_args(int argc, char** argv, struct args* args);
 static void print_help(const char* name);
 static bool parse_service(const char* s, struct service* service);
@@ -114,7 +125,9 @@ int main(int argc, char** argv)
     }
     future = nabto_device_future_new(device);
     authorizationListener = nabto_device_listener_new(device);
-    if (future == NULL || authorizationListener == NULL) {
+    eventListener = nabto_device_listener_new(device);
+    eventFuture = nabto_device_future_new(device);
+    if (future == NULL || authorizationListener == NULL || eventListener == NULL || eventFuture == NULL) {
         printf("Could not allocate resources" NEWLINE);
         goto cleanup;
     }
@@ -128,11 +141,20 @@ int main(int argc, char** argv)
         nabto_device_set_local_port(device, args.localPort) != NABTO_DEVICE_EC_OK ||
         // A free p2p port, such that several devices can run at a time.
         nabto_device_set_p2p_port(device, 0) != NABTO_DEVICE_EC_OK ||
-        nabto_device_set_basestation_attach(device, false) != NABTO_DEVICE_EC_OK ||
+        nabto_device_set_basestation_attach(device, !args.offline) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_log_level(device, args.logLevel) != NABTO_DEVICE_EC_OK ||
         nabto_device_set_log_std_out_callback(device) != NABTO_DEVICE_EC_OK) {
         printf("Could not configure the device" NEWLINE);
         goto cleanup;
+    }
+
+    if (!args.offline) {
+        ec = nabto_device_add_server_connect_token(device, sct);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not add the server connect token. %s" NEWLINE, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+        nabto_device_enable_mdns(device);
     }
 
     for (size_t i = 0; i < args.servicesSize; i++) {
@@ -166,6 +188,13 @@ int main(int argc, char** argv)
             goto cleanup;
         }
     }
+
+    ec = nabto_device_device_events_init_listener(device, eventListener);
+    if (ec != NABTO_DEVICE_EC_OK) {
+        printf("Could not init the device event listener. %s" NEWLINE, nabto_device_error_get_message(ec));
+        goto cleanup;
+    }
+    wait_for_device_event();
 
     nabto_device_start(device, future);
     ec = nabto_device_future_wait(future);
@@ -226,6 +255,8 @@ cleanup:
     nabto_device_stop(device);
     nabto_device_string_free(fingerprint);
     nabto_device_listener_free(authorizationListener);
+    nabto_device_listener_free(eventListener);
+    nabto_device_future_free(eventFuture);
     nabto_device_future_free(future);
     nabto_device_free(device);
     return status;
@@ -263,6 +294,34 @@ bool load_or_create_private_key(void)
     return true;
 }
 
+void wait_for_device_event(void)
+{
+    nabto_device_listener_device_event(eventListener, eventFuture, &event);
+    nabto_device_future_set_callback(eventFuture, &device_event, NULL);
+}
+
+void device_event(NabtoDeviceFuture* future, NabtoDeviceError ec, void* data)
+{
+    (void)future; (void)data;
+    if (ec != NABTO_DEVICE_EC_OK) {
+        // The device is stopped.
+        return;
+    }
+    if (event == NABTO_DEVICE_EVENT_ATTACHED) {
+        printf("Attached to the basestation" NEWLINE);
+    } else if (event == NABTO_DEVICE_EVENT_DETACHED) {
+        printf("Detached from the basestation" NEWLINE);
+    } else if (event == NABTO_DEVICE_EVENT_UNKNOWN_FINGERPRINT) {
+        printf("The basestation does not know the fingerprint of the device" NEWLINE);
+    } else if (event == NABTO_DEVICE_EVENT_WRONG_PRODUCT_ID) {
+        printf("The product id does not match the fingerprint of the device" NEWLINE);
+    } else if (event == NABTO_DEVICE_EVENT_WRONG_DEVICE_ID) {
+        printf("The device id does not match the fingerprint of the device" NEWLINE);
+    }
+    fflush(stdout);
+    wait_for_device_event();
+}
+
 void signal_handler(int s)
 {
     (void)s;
@@ -279,6 +338,8 @@ void print_help(const char* name)
     printf("                          service with the id and type, repeatable, at least one." NEWLINE);
     printf("  --local-port <port>     Local udp port for direct candidates, 0 picks a free" NEWLINE);
     printf("                          port (default 0). The port is printed when ready." NEWLINE);
+    printf("  --offline               Do not attach to the basestation and do not use mDNS," NEWLINE);
+    printf("                          clients connect with a direct candidate on the local port." NEWLINE);
     printf("  --log-level <level>     error, warn, info or trace (default info)." NEWLINE);
     printf("  --help                  Show this help." NEWLINE);
     printf("Tuning, experimental:" NEWLINE);
@@ -377,6 +438,7 @@ bool parse_args(int argc, char** argv, struct args* args)
     const char x8s[] = "";  const char* x8l[] = { "flow-limit", 0 };
     const char x9s[] = "";  const char* x9l[] = { "idle-timeout", 0 };
     const char x10s[] = ""; const char* x10l[] = { "max-datagram-size", 0 };
+    const char x11s[] = ""; const char* x11l[] = { "offline", 0 };
 
     const struct { int k; int f; const char *s; const char*const* l; } opts[] = {
         { OPTION_HELP, GOPT_NOARG, x1s, x1l },
@@ -389,6 +451,7 @@ bool parse_args(int argc, char** argv, struct args* args)
         { OPTION_FLOW_LIMIT, GOPT_ARG | GOPT_REPEAT, x8s, x8l },
         { OPTION_IDLE_TIMEOUT, GOPT_ARG, x9s, x9l },
         { OPTION_MAX_DATAGRAM_SIZE, GOPT_ARG, x10s, x10l },
+        { OPTION_OFFLINE, GOPT_NOARG, x11s, x11l },
         {0,0,0,0}
     };
 
@@ -415,6 +478,7 @@ bool parse_args(int argc, char** argv, struct args* args)
             args->localPort = (uint16_t)v;
         }
     }
+    args->offline = gopt(options, OPTION_OFFLINE) > 0;
     gopt_arg(options, OPTION_LOG_LEVEL, &args->logLevel);
     size_t n = gopt(options, OPTION_SERVICE);
     for (size_t i = 0; i < n; i++) {

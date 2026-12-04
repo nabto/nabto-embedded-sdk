@@ -20,9 +20,15 @@ The example shows how a device
 Udp tunnels are an experimental feature, the functions are declared in
 `nabto/nabto_device_experimental.h`.
 
-The device does not attach to a basestation: clients reach it with a direct
-candidate on its local port. It allows every authorization request, so any
-client which can reach the device can use its services. A real device
+Like the other examples the device attaches to the basestation, announces
+itself with mDNS and accepts the server connect token `demosct`, so the
+product id and the device id must exist in the Nabto Cloud Console with the
+fingerprint the device prints. With `--offline` it does neither: clients
+then reach it with a direct candidate on its local port, which needs no
+basestation. This is how the walk-through below runs.
+
+The device allows every authorization request, so any client which can
+reach the device can use its services. A real device
 decides with its IAM policies, as the
 [tcp tunnel device app](../../apps/tcp_tunnel_device) does for tcp tunnels.
 Like the other examples the device keeps its private key in the file
@@ -80,10 +86,11 @@ while True:
 ```
 
 Terminal 2, the device. It offers the echo service as the udp tunnel
-service `echo` and listens for clients on udp port 5592:
+service `echo` and listens for clients on udp port 5592. With `--offline`
+it does not attach to the basestation:
 
 ```
-"$DEVICE_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_device" --product-id=pr-example --device-id=de-example --local-port=5592 --service=echo:echo:127.0.0.1:4100
+"$DEVICE_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_device" --product-id=pr-example --device-id=de-example --local-port=5592 --offline --service=echo:echo:127.0.0.1:4100
 ```
 
 It prints its local port and fingerprint followed by `READY`.
@@ -116,6 +123,26 @@ port which sends to the tunnel gets its own flow on the device, so several
 applications can use the tunnel at a time. Stop the client, the device and
 the echo service with Ctrl-C.
 
+## Through the basestation
+
+Without `--offline` the device attaches to the basestation, so a client can
+reach it from another network. Create the product and the device in the
+Nabto Cloud Console, start the device once to read its fingerprint and
+register that fingerprint for the device:
+
+```
+"$DEVICE_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_device" --product-id=<product id> --device-id=<device id> --service=echo:echo:127.0.0.1:4100
+```
+
+It prints `Attached to the basestation` when it is attached. If the
+basestation does not know the fingerprint, it says so instead. The client
+then connects with the server key of an app of the product and the server
+connect token `demosct`:
+
+```
+"$CLIENT_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_client" --productid <product id> --deviceid <device id> --serverkey <server key> --sct demosct --service echo --local-port 4101
+```
+
 ## Options
 
 ```
@@ -126,6 +153,8 @@ the echo service with Ctrl-C.
                         service with the id and type, repeatable, at least one.
 --local-port <port>     Local udp port for direct candidates, 0 picks a free
                         port (default 0). The port is printed when ready.
+--offline               Do not attach to the basestation and do not use mDNS,
+                        clients connect with a direct candidate on the local port.
 --log-level <level>     error, warn, info or trace (default info).
 ```
 
