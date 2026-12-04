@@ -28,6 +28,7 @@ set(nabto_device_dependencies
   $<TARGET_OBJECTS:np_platform>
   $<TARGET_OBJECTS:nm_mdns>
   $<TARGET_OBJECTS:nm_tcp_tunnel>
+  $<TARGET_OBJECTS:nm_udp_tunnel>
   $<TARGET_OBJECTS:nm_logging_api>
   $<TARGET_OBJECTS:nabto_device_threads>
   $<TARGET_OBJECTS:nm_event_queue>

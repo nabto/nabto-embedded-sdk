@@ -226,6 +226,10 @@ set(ne_tcp_tunnels_src
   ${root_dir}/src/modules/tcp_tunnel/nm_tcp_tunnel.c
   )
 
+set(ne_udp_tunnels_src
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_codec.c
+  )
+
 set(ne_communication_buffer_src
   ${root_dir}/src/modules/communication_buffer/nm_communication_buffer.c
   )
@@ -293,6 +297,7 @@ set(ne_required_src
   ${ne_mbedtls_src}
   ${ne_mbedtls_module_src}
   ${ne_tcp_tunnels_src}
+  ${ne_udp_tunnels_src}
   ${ne_communication_buffer_src}
 )
 
@@ -311,6 +316,7 @@ set(ne_required_src_no_tls
   ${ne_tinycbor_src}
   ${ne_nn_src}
   ${ne_tcp_tunnels_src}
+  ${ne_udp_tunnels_src}
   ${ne_communication_buffer_src}
 )
 

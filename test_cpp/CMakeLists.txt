@@ -67,6 +67,7 @@ set(test_src
   tests/core/nc_stun_test.cpp
   tests/core/nc_stream_demux_test.cpp
   tests/core/nc_datagram_test.cpp
+  tests/udp_tunnel/udp_tunnel_codec_test.cpp
   tests/spake2/spake2_test.cpp
   tests/spake2/spake2_mbedtls_test.cpp
   tests/spake2/spake2_wolfssl_test.cpp
@@ -128,6 +129,7 @@ if (NABTO_DEVICE_OPENSSL)
 endif()
 
 target_include_directories(embedded_unit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(embedded_unit_test PRIVATE NABTO_TEST_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../test-vectors")
 target_include_directories(embedded_unit_test PRIVATE platform)
 target_include_directories(embedded_unit_test PRIVATE "../nabto-common/components")
 

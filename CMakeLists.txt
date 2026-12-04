@@ -308,6 +308,7 @@ endif()
 
 add_subdirectory(src/modules/mdns)
 add_subdirectory(src/modules/tcp_tunnel)
+add_subdirectory(src/modules/udp_tunnel)
 add_subdirectory(src/modules/logging/test)
 add_subdirectory(src/modules/iam)
 add_subdirectory(src/modules/libevent)
