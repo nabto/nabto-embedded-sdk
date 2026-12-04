@@ -9,13 +9,22 @@
 #include <string.h>
 
 /**
- * A device which offers udp tunnel services. It is meant for local tests: it
- * does not attach to the basestation, clients reach it with a direct
- * candidate on the local port. When the device is ready it prints the lines
+ * Simple udp tunnel device. It offers udp services on its network, given with
+ * --service, to clients through udp tunnels. See README.md for a walk-through
+ * with the simple udp tunnel client of the client SDK.
+ *
+ * The device does not attach to the basestation, clients reach it with a
+ * direct candidate on its local port. When it is ready it prints the lines
  * "LocalPort: <port>" and "Fingerprint: <hex>" followed by "READY".
  *
- * Every authorization request is allowed, except GetService and Connect for
- * the services given with --deny.
+ * It allows every authorization request, except GetService and Connect for
+ * the services given with the test option --deny, so any client which can
+ * reach it can use its services. A real device decides with its IAM policies,
+ * see the tcp tunnel device app.
+ *
+ * Udp tunnels are an experimental feature, see nabto_device_experimental.h.
+ * The interop test of the client SDK uses this device, which is what the
+ * test options are for.
  */
 
 #define NEWLINE "\n"
@@ -205,14 +214,21 @@ void signal_handler(int s)
 
 void print_help(const char* name)
 {
-    printf("Usage: %s --product-id <id> --device-id <id> [options]" NEWLINE, name);
-    printf("  --local-port <port>     Local udp port, 0 picks a free port (default 0)." NEWLINE);
+    printf("Usage: %s --product-id=<id> --device-id=<id> --service=<id:type:host:port> [options]" NEWLINE, name);
+    printf("  --product-id <id>       Product ID, clients connect with the same." NEWLINE);
+    printf("  --device-id <id>        Device ID, clients connect with the same." NEWLINE);
+    printf("  --service <id:type:host:port>  Offer the udp service on host:port as a udp tunnel" NEWLINE);
+    printf("                          service with the id and type, repeatable, at least one." NEWLINE);
+    printf("  --local-port <port>     Local udp port for direct candidates, 0 picks a free" NEWLINE);
+    printf("                          port (default 0). The port is printed when ready." NEWLINE);
     printf("  --log-level <level>     error, warn, info or trace (default info)." NEWLINE);
-    printf("  --service <id:type:host:port>  Add a udp tunnel service, repeatable." NEWLINE);
-    printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
-    printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
+    printf("  --help                  Show this help." NEWLINE);
+    printf("Tuning, experimental:" NEWLINE);
     printf("  --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120)." NEWLINE);
     printf("  --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048)." NEWLINE);
+    printf("Test options, used by the interop test of the client SDK:" NEWLINE);
+    printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
+    printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
 }
 
 bool is_allowed(NabtoDeviceAuthorizationRequest* request, struct args* args)
@@ -332,7 +348,14 @@ bool parse_args(int argc, char** argv, struct args* args)
         ok = false;
     }
     if (gopt_arg(options, OPTION_LOCAL_PORT, &value)) {
-        args->localPort = (uint16_t)atoi(value);
+        char* end = NULL;
+        unsigned long v = strtoul(value, &end, 10);
+        if (*value == '\0' || *end != '\0' || v > 65535) {
+            printf("Invalid --local-port %s" NEWLINE, value);
+            ok = false;
+        } else {
+            args->localPort = (uint16_t)v;
+        }
     }
     gopt_arg(options, OPTION_LOG_LEVEL, &args->logLevel);
     size_t n = gopt(options, OPTION_SERVICE);
@@ -343,6 +366,10 @@ bool parse_args(int argc, char** argv, struct args* args)
             break;
         }
         args->servicesSize = i + 1;
+    }
+    if (ok && args->servicesSize == 0) {
+        printf("At least one --service is needed" NEWLINE);
+        ok = false;
     }
     n = gopt(options, OPTION_DENY);
     for (size_t i = 0; i < n && i < MAX_LIST; i++) {
