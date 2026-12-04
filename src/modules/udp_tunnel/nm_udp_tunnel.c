@@ -147,12 +147,19 @@ np_error_code nm_udp_tunnel_service_remove_metadata(struct nm_udp_tunnels* tunne
 
 np_error_code nm_udp_tunnel_limit_flows_by_type(struct nm_udp_tunnels* tunnels, const char* type, size_t limit)
 {
-    nn_string_int_map_erase(&tunnels->limitsByType, type);
     if (limit > INT_MAX) {
         // handle it as unlimited
+        nn_string_int_map_erase(&tunnels->limitsByType, type);
         return NABTO_EC_OK;
     }
-    struct nn_string_int_map_iterator it = nn_string_int_map_insert(&tunnels->limitsByType, type, (int)limit);
+    struct nn_string_int_map_iterator it = nn_string_int_map_get(&tunnels->limitsByType, type);
+    if (!nn_string_int_map_is_end(&it)) {
+        // Updated in place, a failed allocation cannot remove the old limit.
+        struct nn_string_int_map_item* item = nn_llist_get_item(&it.it);
+        item->value = (int)limit;
+        return NABTO_EC_OK;
+    }
+    it = nn_string_int_map_insert(&tunnels->limitsByType, type, (int)limit);
     if (nn_string_int_map_is_end(&it)) {
         return NABTO_EC_OUT_OF_MEMORY;
     }

@@ -403,4 +403,24 @@ BOOST_AUTO_TEST_CASE(flow_closes_when_its_created_response_fails)
     BOOST_TEST(f.flowCount() == 1u);
 }
 
+BOOST_AUTO_TEST_CASE(failed_flow_limit_update_keeps_the_old_limit)
+{
+    // The map copies the allocator when it is initialized.
+    nabto::test::FailingAllocator allocator;
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    nn_string_int_map_init(&tunnels.limitsByType, np_allocator_get());
+    BOOST_TEST(nm_udp_tunnel_limit_flows_by_type(&tunnels, "udp", 1) == NABTO_EC_OK);
+
+    allocator.failSize(sizeof(struct nn_string_int_map_item));
+    np_error_code ec = nm_udp_tunnel_limit_flows_by_type(&tunnels, "udp", 5);
+    allocator.disarm();
+    // Either the update needs no allocation or it fails and changes
+    // nothing.
+    struct nn_string_int_map_iterator it = nn_string_int_map_get(&tunnels.limitsByType, "udp");
+    BOOST_REQUIRE(!nn_string_int_map_is_end(&it));
+    BOOST_TEST(nn_string_int_map_value(&it) == (ec == NABTO_EC_OK ? 5 : 1));
+    nn_string_int_map_deinit(&tunnels.limitsByType);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
