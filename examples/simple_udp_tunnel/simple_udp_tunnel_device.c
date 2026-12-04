@@ -13,6 +13,9 @@
  * does not attach to the basestation, clients reach it with a direct
  * candidate on the local port. When the device is ready it prints the lines
  * "LocalPort: <port>" and "Fingerprint: <hex>" followed by "READY".
+ *
+ * Every authorization request is allowed, except GetService and Connect for
+ * the services given with --deny.
  */
 
 #define NEWLINE "\n"
@@ -23,7 +26,22 @@ enum {
     OPTION_PRODUCT_ID,
     OPTION_DEVICE_ID,
     OPTION_LOCAL_PORT,
-    OPTION_LOG_LEVEL
+    OPTION_LOG_LEVEL,
+    OPTION_SERVICE,
+    OPTION_DENY,
+    OPTION_FLOW_LIMIT
+};
+
+struct service {
+    char id[64];
+    char type[64];
+    char host[64];
+    uint16_t port;
+};
+
+struct flow_limit {
+    char type[64];
+    size_t limit;
 };
 
 struct args {
@@ -31,6 +49,12 @@ struct args {
     const char* deviceId;
     uint16_t localPort;
     const char* logLevel;
+    struct service services[MAX_LIST];
+    size_t servicesSize;
+    const char* deny[MAX_LIST];
+    size_t denySize;
+    struct flow_limit flowLimits[MAX_LIST];
+    size_t flowLimitsSize;
 };
 
 static NabtoDevice* device = NULL;
@@ -38,6 +62,9 @@ static NabtoDevice* device = NULL;
 static void signal_handler(int s);
 static bool parse_args(int argc, char** argv, struct args* args);
 static void print_help(const char* name);
+static bool parse_service(const char* s, struct service* service);
+static bool parse_flow_limit(const char* s, struct flow_limit* limit);
+static bool is_allowed(NabtoDeviceAuthorizationRequest* request, struct args* args);
 
 int main(int argc, char** argv)
 {
@@ -75,6 +102,22 @@ int main(int argc, char** argv)
         goto cleanup;
     }
 
+    for (size_t i = 0; i < args.servicesSize; i++) {
+        struct service* s = &args.services[i];
+        ec = nabto_device_add_udp_tunnel_service(device, s->id, s->type, s->host, s->port);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not add the udp tunnel service %s. %s" NEWLINE, s->id, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0; i < args.flowLimitsSize; i++) {
+        ec = nabto_device_limit_udp_tunnel_flows(device, args.flowLimits[i].type, args.flowLimits[i].limit);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not limit the udp tunnel flows. %s" NEWLINE, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+    }
+
     nabto_device_start(device, future);
     ec = nabto_device_future_wait(future);
     if (ec != NABTO_DEVICE_EC_OK) {
@@ -109,7 +152,7 @@ int main(int argc, char** argv)
         if (ec != NABTO_DEVICE_EC_OK) {
             break;
         }
-        nabto_device_authorization_request_verdict(authorizationRequest, true);
+        nabto_device_authorization_request_verdict(authorizationRequest, is_allowed(authorizationRequest, &args));
         nabto_device_authorization_request_free(authorizationRequest);
         authorizationRequest = NULL;
     }
@@ -141,6 +184,85 @@ void print_help(const char* name)
     printf("Usage: %s --product-id <id> --device-id <id> [options]" NEWLINE, name);
     printf("  --local-port <port>     Local udp port, 0 picks a free port (default 0)." NEWLINE);
     printf("  --log-level <level>     error, warn, info or trace (default info)." NEWLINE);
+    printf("  --service <id:type:host:port>  Add a udp tunnel service, repeatable." NEWLINE);
+    printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
+    printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
+}
+
+bool is_allowed(NabtoDeviceAuthorizationRequest* request, struct args* args)
+{
+    const char* action = nabto_device_authorization_request_get_action(request);
+    if (strcmp(action, "UdpTunnel:GetService") != 0 && strcmp(action, "UdpTunnel:Connect") != 0) {
+        return true;
+    }
+    size_t attributes = nabto_device_authorization_request_get_attributes_size(request);
+    for (size_t i = 0; i < attributes; i++) {
+        if (strcmp(nabto_device_authorization_request_get_attribute_name(request, i), "UdpTunnel:ServiceId") != 0) {
+            continue;
+        }
+        const char* serviceId = nabto_device_authorization_request_get_attribute_value(request, i);
+        for (size_t j = 0; j < args->denySize; j++) {
+            if (strcmp(serviceId, args->deny[j]) == 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Copy the text up to the separator into out, return the text after it.
+ */
+static const char* next_field(const char* s, char separator, char* out, size_t outSize)
+{
+    const char* end = strchr(s, separator);
+    size_t length = end != NULL ? (size_t)(end - s) : strlen(s);
+    if (length == 0 || length >= outSize) {
+        return NULL;
+    }
+    memcpy(out, s, length);
+    out[length] = 0;
+    return end != NULL ? end + 1 : s + length;
+}
+
+static bool parse_number(const char* s, unsigned long max, unsigned long* value)
+{
+    char* end = NULL;
+    if (*s == 0) {
+        return false;
+    }
+    unsigned long v = strtoul(s, &end, 10);
+    if (*end != 0 || v > max) {
+        return false;
+    }
+    *value = v;
+    return true;
+}
+
+bool parse_service(const char* s, struct service* service)
+{
+    char port[16];
+    unsigned long value = 0;
+    if ((s = next_field(s, ':', service->id, sizeof(service->id))) == NULL ||
+        (s = next_field(s, ':', service->type, sizeof(service->type))) == NULL ||
+        (s = next_field(s, ':', service->host, sizeof(service->host))) == NULL ||
+        next_field(s, ':', port, sizeof(port)) == NULL ||
+        !parse_number(port, 65535, &value)) {
+        return false;
+    }
+    service->port = (uint16_t)value;
+    return true;
+}
+
+bool parse_flow_limit(const char* s, struct flow_limit* limit)
+{
+    unsigned long value = 0;
+    if ((s = next_field(s, ':', limit->type, sizeof(limit->type))) == NULL ||
+        !parse_number(s, 1000000, &value)) {
+        return false;
+    }
+    limit->limit = value;
+    return true;
 }
 
 bool parse_args(int argc, char** argv, struct args* args)
@@ -150,6 +272,9 @@ bool parse_args(int argc, char** argv, struct args* args)
     const char x3s[] = "";  const char* x3l[] = { "device-id", 0 };
     const char x4s[] = "";  const char* x4l[] = { "local-port", 0 };
     const char x5s[] = "";  const char* x5l[] = { "log-level", 0 };
+    const char x6s[] = "";  const char* x6l[] = { "service", 0 };
+    const char x7s[] = "";  const char* x7l[] = { "deny", 0 };
+    const char x8s[] = "";  const char* x8l[] = { "flow-limit", 0 };
 
     const struct { int k; int f; const char *s; const char*const* l; } opts[] = {
         { OPTION_HELP, GOPT_NOARG, x1s, x1l },
@@ -157,6 +282,9 @@ bool parse_args(int argc, char** argv, struct args* args)
         { OPTION_DEVICE_ID, GOPT_ARG, x3s, x3l },
         { OPTION_LOCAL_PORT, GOPT_ARG, x4s, x4l },
         { OPTION_LOG_LEVEL, GOPT_ARG, x5s, x5l },
+        { OPTION_SERVICE, GOPT_ARG | GOPT_REPEAT, x6s, x6l },
+        { OPTION_DENY, GOPT_ARG | GOPT_REPEAT, x7s, x7l },
+        { OPTION_FLOW_LIMIT, GOPT_ARG | GOPT_REPEAT, x8s, x8l },
         {0,0,0,0}
     };
 
@@ -177,6 +305,29 @@ bool parse_args(int argc, char** argv, struct args* args)
         args->localPort = (uint16_t)atoi(value);
     }
     gopt_arg(options, OPTION_LOG_LEVEL, &args->logLevel);
+    size_t n = gopt(options, OPTION_SERVICE);
+    for (size_t i = 0; i < n; i++) {
+        if (i >= MAX_LIST || !parse_service(gopt_arg_i(options, OPTION_SERVICE, i), &args->services[i])) {
+            printf("Invalid --service %s" NEWLINE, gopt_arg_i(options, OPTION_SERVICE, i));
+            ok = false;
+            break;
+        }
+        args->servicesSize = i + 1;
+    }
+    n = gopt(options, OPTION_DENY);
+    for (size_t i = 0; i < n && i < MAX_LIST; i++) {
+        args->deny[i] = gopt_arg_i(options, OPTION_DENY, i);
+        args->denySize = i + 1;
+    }
+    n = gopt(options, OPTION_FLOW_LIMIT);
+    for (size_t i = 0; i < n; i++) {
+        if (i >= MAX_LIST || !parse_flow_limit(gopt_arg_i(options, OPTION_FLOW_LIMIT, i), &args->flowLimits[i])) {
+            printf("Invalid --flow-limit %s" NEWLINE, gopt_arg_i(options, OPTION_FLOW_LIMIT, i));
+            ok = false;
+            break;
+        }
+        args->flowLimitsSize = i + 1;
+    }
     // The strings point into argv, so the options can be freed.
     gopt_free(options);
     return ok;
