@@ -135,6 +135,14 @@ void nm_udp_tunnel_reassembler_handle(struct nm_udp_tunnel_reassembler* r, const
         return;
     }
     if (packet.fragmentCount < 2) {
+        // A count below 2 is another fragmentCount than the earlier
+        // fragments of an active reassembly, so that one is dropped too.
+        for (size_t i = 0; i < NM_UDP_TUNNEL_MAX_REASSEMBLIES; i++) {
+            struct nm_udp_tunnel_reassembly* a = &r->reassemblies[i];
+            if (a->active && a->datagramId == packet.datagramId) {
+                drop(a);
+            }
+        }
         return;
     }
     nm_udp_tunnel_reassembler_expire(r, now);

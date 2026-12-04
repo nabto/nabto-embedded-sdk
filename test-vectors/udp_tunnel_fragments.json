@@ -587,6 +587,26 @@
       "delivered": []
     },
     {
+      "name": "fragmentCount 1 for an active datagramId drops the reassembly",
+      "maxDatagramSize": 2048,
+      "packets": [
+        "01050002151c232a31383f464d54",
+        "01050001151c232a31383f464d54",
+        "010501025b626970777e858c939a"
+      ],
+      "delivered": []
+    },
+    {
+      "name": "fragmentCount 0 for an active datagramId drops the reassembly",
+      "maxDatagramSize": 2048,
+      "packets": [
+        "010501025b626970777e858c939a",
+        "010501005b626970777e858c939a",
+        "01050002151c232a31383f464d54"
+      ],
+      "delivered": []
+    },
+    {
       "name": "fragmentIndex not less than fragmentCount drops the reassembly",
       "maxDatagramSize": 2048,
       "packets": [
