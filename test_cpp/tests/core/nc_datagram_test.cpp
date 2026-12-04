@@ -299,6 +299,121 @@ BOOST_AUTO_TEST_CASE(full_send_queue_drops)
     BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED + 1);
 }
 
+namespace {
+struct Waiter {
+    struct nc_datagram_capacity_waiter waiter;
+    std::vector<int>* calls;
+    int id;
+    static void cb(void* data)
+    {
+        Waiter* w = (Waiter*)data;
+        w->calls->push_back(w->id);
+    }
+};
+}
+
+BOOST_AUTO_TEST_CASE(capacity_waiters_are_told_in_order_when_slots_free)
+{
+    DatagramFixture f;
+    std::vector<int> calls;
+    Waiter a{{}, &calls, 1};
+    Waiter b{{}, &calls, 2};
+    Waiter c{{}, &calls, 3};
+    f.run([&]() {
+        for (size_t i = 0; i < NC_DATAGRAM_MAX_QUEUED; i++) {
+            BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_OK);
+        }
+        nc_datagram_capacity_waiter_init(&a.waiter, &Waiter::cb, &a);
+        nc_datagram_capacity_waiter_init(&b.waiter, &Waiter::cb, &b);
+        nc_datagram_capacity_waiter_init(&c.waiter, &Waiter::cb, &c);
+        nc_datagram_wait_for_capacity(&f.dc_, &a.waiter);
+        nc_datagram_wait_for_capacity(&f.dc_, &b.waiter);
+        // Waiting twice keeps the place in the queue.
+        nc_datagram_wait_for_capacity(&f.dc_, &a.waiter);
+        nc_datagram_wait_for_capacity(&f.dc_, &c.waiter);
+        nc_datagram_capacity_waiter_remove(&c.waiter);
+    });
+    BOOST_TEST(calls.empty());
+    // A freed slot goes to the first waiter. It sends nothing, so the slot is
+    // still free and the next waiter is told as well, each waiter once.
+    f.run([&]() {
+        np_completion_event_resolve(&f.pending_.front()->ev, NABTO_EC_OK);
+        f.pending_.erase(f.pending_.begin());
+    });
+    f.run([]() {});
+    BOOST_TEST(calls == std::vector<int>({1, 2}), boost::test_tools::per_element());
+    f.run([&]() {
+        np_completion_event_resolve(&f.pending_.front()->ev, NABTO_EC_OK);
+        f.pending_.erase(f.pending_.begin());
+    });
+    f.run([]() {});
+    BOOST_TEST(calls.size() == 2u);
+}
+
+BOOST_AUTO_TEST_CASE(capacity_waiter_which_uses_the_slot_stops_the_round)
+{
+    DatagramFixture f;
+    std::vector<int> calls;
+    struct Sending {
+        struct nc_datagram_capacity_waiter waiter;
+        DatagramFixture* f;
+        std::vector<int>* calls;
+        static void cb(void* data)
+        {
+            Sending* s = (Sending*)data;
+            s->calls->push_back(1);
+            BOOST_TEST(nc_datagram_send(&s->f->dc_, 1, (const uint8_t*)"s", 1) == NABTO_EC_OK);
+            nc_datagram_wait_for_capacity(&s->f->dc_, &s->waiter);
+        }
+    } sending{{}, &f, &calls};
+    Waiter other{{}, &calls, 2};
+    f.run([&]() {
+        for (size_t i = 0; i < NC_DATAGRAM_MAX_QUEUED; i++) {
+            BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_OK);
+        }
+        nc_datagram_capacity_waiter_init(&sending.waiter, &Sending::cb, &sending);
+        nc_datagram_capacity_waiter_init(&other.waiter, &Waiter::cb, &other);
+        nc_datagram_wait_for_capacity(&f.dc_, &sending.waiter);
+        nc_datagram_wait_for_capacity(&f.dc_, &other.waiter);
+    });
+    f.run([&]() {
+        np_completion_event_resolve(&f.pending_.front()->ev, NABTO_EC_OK);
+        f.pending_.erase(f.pending_.begin());
+    });
+    f.run([]() {});
+    // The first waiter took the slot and queued again behind the other.
+    BOOST_TEST(calls == std::vector<int>({1}), boost::test_tools::per_element());
+    f.run([&]() {
+        np_completion_event_resolve(&f.pending_.front()->ev, NABTO_EC_OK);
+        f.pending_.erase(f.pending_.begin());
+    });
+    f.run([]() {});
+    // The other waiter is first now and leaves the slot, so the sending
+    // waiter gets it again. Each waiter is told once per freed slot.
+    BOOST_TEST(calls == std::vector<int>({1, 2, 1}), boost::test_tools::per_element());
+    f.run([&]() { nc_datagram_capacity_waiter_remove(&sending.waiter); });
+}
+
+BOOST_AUTO_TEST_CASE(capacity_waiters_are_not_told_after_deinit)
+{
+    std::vector<int> calls;
+    Waiter a{{}, &calls, 1};
+    {
+        DatagramFixture f;
+        f.run([&]() {
+            for (size_t i = 0; i < NC_DATAGRAM_MAX_QUEUED; i++) {
+                BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_OK);
+            }
+            nc_datagram_capacity_waiter_init(&a.waiter, &Waiter::cb, &a);
+            nc_datagram_wait_for_capacity(&f.dc_, &a.waiter);
+            nc_datagram_connection_deinit(&f.dc_);
+        });
+    }
+    BOOST_TEST(calls.empty());
+    // Removing a waiter which is not waiting is allowed.
+    nc_datagram_capacity_waiter_remove(&a.waiter);
+}
+
 BOOST_AUTO_TEST_CASE(refused_send_frees_the_slot)
 {
     DatagramFixture f;

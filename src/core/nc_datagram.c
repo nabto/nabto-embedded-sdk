@@ -23,12 +23,14 @@ struct nc_datagram_send {
 
 static void datagram_sent(const np_error_code ec, void* userData);
 static size_t port_length(uint64_t port);
+static void notify_capacity(struct nc_datagram_connection* dc);
 
 void nc_datagram_connection_init(struct nc_datagram_connection* dc, struct np_platform* pl, nc_datagram_sender sender, void* senderData, struct np_ref* owner)
 {
     memset(dc, 0, sizeof(struct nc_datagram_connection));
     dc->pl = pl;
     nn_llist_init(&dc->listeners);
+    nn_llist_init(&dc->capacityWaiters);
     dc->nextPort = NC_DATAGRAM_FIRST_DYNAMIC_PORT;
     dc->sender = sender;
     dc->senderData = senderData;
@@ -46,6 +48,11 @@ void nc_datagram_connection_deinit(struct nc_datagram_connection* dc)
         struct nc_datagram_listener* listener = nn_llist_get_item(&it);
         nc_datagram_listener_remove(listener);
     }
+    while (!nn_llist_empty(&dc->capacityWaiters)) {
+        struct nn_llist_iterator it = nn_llist_begin(&dc->capacityWaiters);
+        nn_llist_erase(&it);
+    }
+    nn_llist_deinit(&dc->capacityWaiters);
     while (dc->freeSends != NULL) {
         struct nc_datagram_send* send = dc->freeSends;
         dc->freeSends = send->nextFree;
@@ -79,6 +86,41 @@ void nc_datagram_listener_remove(struct nc_datagram_listener* listener)
     }
     nn_llist_erase_node(&listener->listenersNode);
     listener->dc = NULL;
+}
+
+void nc_datagram_capacity_waiter_init(struct nc_datagram_capacity_waiter* waiter, nc_datagram_capacity_callback cb, void* userData)
+{
+    nn_llist_node_init(&waiter->node);
+    waiter->cb = cb;
+    waiter->userData = userData;
+}
+
+void nc_datagram_wait_for_capacity(struct nc_datagram_connection* dc, struct nc_datagram_capacity_waiter* waiter)
+{
+    if (dc->closed || nn_llist_node_in_list(&waiter->node)) {
+        return;
+    }
+    nn_llist_append(&dc->capacityWaiters, &waiter->node, waiter);
+}
+
+void nc_datagram_capacity_waiter_remove(struct nc_datagram_capacity_waiter* waiter)
+{
+    if (nn_llist_node_in_list(&waiter->node)) {
+        nn_llist_erase_node(&waiter->node);
+    }
+}
+
+void notify_capacity(struct nc_datagram_connection* dc)
+{
+    // Only the waiters of this round, one which waits again is told in a
+    // later round.
+    size_t round = nn_llist_size(&dc->capacityWaiters);
+    for (size_t i = 0; i < round && !dc->closed && nc_datagram_send_capacity(dc) > 0 && !nn_llist_empty(&dc->capacityWaiters); i++) {
+        struct nn_llist_iterator it = nn_llist_begin(&dc->capacityWaiters);
+        struct nc_datagram_capacity_waiter* waiter = nn_llist_get_item(&it);
+        nn_llist_erase(&it);
+        waiter->cb(waiter->userData);
+    }
 }
 
 size_t port_length(uint64_t port)
@@ -184,6 +226,7 @@ void datagram_sent(const np_error_code ec, void* userData)
     }
     send->nextFree = dc->freeSends;
     dc->freeSends = send;
+    notify_capacity(dc);
 }
 
 void nc_datagram_handle_packet(struct nc_datagram_connection* dc, const uint8_t* buffer, size_t bufferSize)

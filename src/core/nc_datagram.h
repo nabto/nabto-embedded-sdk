@@ -82,6 +82,18 @@ struct nc_datagram_listener {
 
 struct nc_datagram_send;
 
+typedef void (*nc_datagram_capacity_callback)(void* userData);
+
+/**
+ * Waits for a free send slot on a connection, see
+ * nc_datagram_wait_for_capacity.
+ */
+struct nc_datagram_capacity_waiter {
+    struct nn_llist_node node;
+    nc_datagram_capacity_callback cb;
+    void* userData;
+};
+
 struct nc_datagram_connection {
     struct np_platform* pl;
     struct nn_llist listeners;
@@ -98,6 +110,8 @@ struct nc_datagram_connection {
     bool closed;
     // The packet size of the connection, 0 until it is known.
     size_t packetSize;
+    // Waiting for a send slot, the first is told first.
+    struct nn_llist capacityWaiters;
 };
 
 void nc_datagram_connection_init(struct nc_datagram_connection* dc, struct np_platform* pl, nc_datagram_sender sender, void* senderData, struct np_ref* owner);
@@ -137,6 +151,24 @@ size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port)
  * is full.
  */
 size_t nc_datagram_send_capacity(struct nc_datagram_connection* dc);
+
+void nc_datagram_capacity_waiter_init(struct nc_datagram_capacity_waiter* waiter, nc_datagram_capacity_callback cb, void* userData);
+
+/**
+ * Be told when a send slot is free. The waiter is told once, from the
+ * completion of a send, and has to wait again for more. When a slot frees
+ * the waiters are told in the order they started waiting until the slots
+ * are used, each at most once per freed slot. A waiter which waits again
+ * from its callback goes to the end of the queue. Waiting while waiting
+ * keeps the place. The waiters are dropped without a call when the
+ * connection is deinitialized.
+ */
+void nc_datagram_wait_for_capacity(struct nc_datagram_connection* dc, struct nc_datagram_capacity_waiter* waiter);
+
+/**
+ * Stop waiting. Allowed when the waiter is not waiting.
+ */
+void nc_datagram_capacity_waiter_remove(struct nc_datagram_capacity_waiter* waiter);
 
 /**
  * Send a datagram. The payload is copied.
