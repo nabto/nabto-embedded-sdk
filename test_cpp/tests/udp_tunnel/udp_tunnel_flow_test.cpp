@@ -92,6 +92,8 @@ class FlowFixture {
         : tp_(nabto::test::TestPlatform::create()), pl_(tp_->getPlatform()),
           serviceSocket_(io_, boost::asio::ip::udp::endpoint(boost::asio::ip::address_v4::loopback(), 0))
     {
+        // macOS refuses udp sends above 9216 bytes with the default buffer.
+        serviceSocket_.set_option(boost::asio::socket_base::send_buffer_size(70000));
         if (sockets != Sockets::REAL) {
             realUdp = pl_->udp.mptr;
             wrappedUdp = *realUdp;
@@ -571,6 +573,26 @@ BOOST_AUTO_TEST_CASE(api_max_datagram_size_is_validated)
     BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65508) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65507) == NABTO_DEVICE_EC_OK);
     nabto_device_free(device);
+}
+
+BOOST_AUTO_TEST_CASE(flow_sends_a_service_reply_of_more_than_16_fragments)
+{
+    FlowFixture f;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_max_datagram_size(f.tunnels(), 65507) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    std::vector<uint8_t> reply(20000);
+    for (size_t i = 0; i < reply.size(); i++) {
+        reply[i] = (uint8_t)(i * 13 + (i >> 8));
+    }
+    f.serviceSend(flowEndpoint, reply);
+    BOOST_TEST(f.waitForPayloadToClient(reply));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

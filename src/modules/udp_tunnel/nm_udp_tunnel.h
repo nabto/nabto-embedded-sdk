@@ -56,6 +56,33 @@ struct nc_coap_server_request;
  */
 #define NM_UDP_TUNNEL_MAX_SERVICE_SEND_QUEUE 8
 
+/**
+ * Sends the udp payloads of one flow to the client in datagrams.
+ *
+ * A fragmented payload whose fragments do not all fit the free send slots
+ * of the connection is copied and waits, its fragments are sent as slots
+ * free. The waiting budget is one payload for each flow, so a flow holds at
+ * most one copy of at most the client's MaxDatagramSize. A fragmented
+ * payload which would have to wait while another one waits is dropped and
+ * uses no datagramId. An unfragmented payload is dropped if no slot is free.
+ *
+ * The datagramId of a fragmented payload is taken when the payload is
+ * accepted, so an id is never used twice. Its fragments are only lost if the
+ * flow or the connection closes, or DTLS refuses one.
+ */
+struct nm_udp_tunnel_sender {
+    struct nc_datagram_connection* dc;
+    uint64_t port;
+    // The counter of the connection, shared by its flows.
+    uint64_t* nextDatagramId;
+    size_t peerMaxDatagramSize;
+    // A copy of the waiting payload, NULL if none waits.
+    uint8_t* waiting;
+    struct nm_udp_tunnel_split split;
+    uint8_t nextFragment;
+    struct nc_datagram_capacity_waiter capacityWaiter;
+};
+
 struct nm_udp_tunnel_service {
     struct nn_llist_node servicesNode;
     struct nm_udp_tunnels* tunnels;
@@ -123,6 +150,7 @@ struct nm_udp_tunnel_flow {
     struct np_udp_endpoint sendEndpoint;
 
     struct nm_udp_tunnel_reassembler reassembler;
+    struct nm_udp_tunnel_sender sender;
     size_t peerMaxDatagramSize;
     // The device's MaxDatagramSize told to the client when the flow was
     // created.
@@ -223,12 +251,27 @@ enum nm_udp_tunnel_send_result {
 };
 
 /**
- * Send a udp payload to the client in datagrams for a port. A fragmented
- * payload uses *nextDatagramId and increments it. A payload is dropped if it
- * is larger than peerMaxDatagramSize, needs more than 255 fragments or the
- * datagram send queue cannot take all of its packets.
+ * Initialize a sender which is not open. Deinit is allowed from now on.
  */
-enum nm_udp_tunnel_send_result nm_udp_tunnel_send_payload(struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize, const uint8_t* payload, size_t length);
+void nm_udp_tunnel_sender_init(struct nm_udp_tunnel_sender* sender);
+
+/**
+ * Open the sender for a datagram port of a connection.
+ */
+void nm_udp_tunnel_sender_open(struct nm_udp_tunnel_sender* sender, struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize);
+
+/**
+ * Drop a waiting payload and stop waiting for send slots. Allowed more than
+ * once.
+ */
+void nm_udp_tunnel_sender_deinit(struct nm_udp_tunnel_sender* sender);
+
+/**
+ * Send a udp payload, see struct nm_udp_tunnel_sender. A payload is dropped
+ * if it is larger than peerMaxDatagramSize, needs more than 255 fragments,
+ * cannot be copied or exceeds the waiting budget.
+ */
+enum nm_udp_tunnel_send_result nm_udp_tunnel_sender_send(struct nm_udp_tunnel_sender* sender, const uint8_t* payload, size_t length);
 
 #ifdef __cplusplus
 } // extern c

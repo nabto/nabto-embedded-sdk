@@ -31,47 +31,110 @@ static void start_send(struct nm_udp_tunnel_flow* flow);
 static void sent(np_error_code ec, void* userData);
 static void timer_event(void* userData);
 static void schedule_timer(struct nm_udp_tunnel_flow* flow, uint32_t now);
+static void send_fragments(struct nm_udp_tunnel_sender* sender);
+static void sender_capacity(void* userData);
 static bool endpoint_equal(const struct np_udp_endpoint* a, const struct np_udp_endpoint* b);
 
-enum nm_udp_tunnel_send_result nm_udp_tunnel_send_payload(struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize, const uint8_t* payload, size_t length)
+void nm_udp_tunnel_sender_init(struct nm_udp_tunnel_sender* sender)
 {
-    size_t maxDatagramPayload = nc_datagram_max_payload(dc, port);
+    memset(sender, 0, sizeof(struct nm_udp_tunnel_sender));
+    nc_datagram_capacity_waiter_init(&sender->capacityWaiter, &sender_capacity, sender);
+}
+
+void nm_udp_tunnel_sender_open(struct nm_udp_tunnel_sender* sender, struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize)
+{
+    sender->dc = dc;
+    sender->port = port;
+    sender->nextDatagramId = nextDatagramId;
+    sender->peerMaxDatagramSize = peerMaxDatagramSize;
+}
+
+void nm_udp_tunnel_sender_deinit(struct nm_udp_tunnel_sender* sender)
+{
+    nc_datagram_capacity_waiter_remove(&sender->capacityWaiter);
+    np_free(sender->waiting);
+    sender->waiting = NULL;
+}
+
+enum nm_udp_tunnel_send_result nm_udp_tunnel_sender_send(struct nm_udp_tunnel_sender* sender, const uint8_t* payload, size_t length)
+{
+    struct nc_datagram_connection* dc = sender->dc;
+    uint64_t* nextDatagramId = sender->nextDatagramId;
+    size_t maxDatagramPayload = nc_datagram_max_payload(dc, sender->port);
     struct nm_udp_tunnel_split split;
-    enum nm_udp_tunnel_split_result r = nm_udp_tunnel_split(&split, payload, length, maxDatagramPayload, peerMaxDatagramSize, *nextDatagramId);
+    enum nm_udp_tunnel_split_result r = nm_udp_tunnel_split(&split, payload, length, maxDatagramPayload, sender->peerMaxDatagramSize, *nextDatagramId);
     if (r == NM_UDP_TUNNEL_SPLIT_DROP) {
-        if (length <= peerMaxDatagramSize && *nextDatagramId > NM_UDP_TUNNEL_MAX_DATAGRAM_ID) {
+        if (length <= sender->peerMaxDatagramSize && *nextDatagramId > NM_UDP_TUNNEL_MAX_DATAGRAM_ID) {
             // It would need a datagramId and they are used up.
             return NM_UDP_TUNNEL_SEND_CLOSE_CONNECTION;
         }
         return NM_UDP_TUNNEL_SEND_DROPPED;
     }
-    uint8_t packet[NC_DATAGRAM_PACKET_SIZE];
     if (r == NM_UDP_TUNNEL_SPLIT_UNFRAGMENTED) {
+        uint8_t packet[NC_DATAGRAM_PACKET_SIZE];
         size_t n = nm_udp_tunnel_write_unfragmented(payload, length, packet, maxDatagramPayload);
-        if (n == 0 || nc_datagram_send(dc, port, packet, n) != NABTO_EC_OK) {
+        if (n == 0 || nc_datagram_send(dc, sender->port, packet, n) != NABTO_EC_OK) {
             return NM_UDP_TUNNEL_SEND_DROPPED;
         }
         return NM_UDP_TUNNEL_SEND_OK;
     }
-    if (nc_datagram_send_capacity(dc) < split.fragmentCount) {
-        // Lose the whole payload rather than send fragments which cannot be
-        // reassembled.
+    if (sender->waiting != NULL) {
+        // Over the waiting budget.
         return NM_UDP_TUNNEL_SEND_DROPPED;
     }
-    // The id is used from the first fragment on, also if a later fragment
-    // cannot be sent.
+    if (nc_datagram_send_capacity(dc) < split.fragmentCount) {
+        uint8_t* copy = np_calloc(1, length);
+        if (copy == NULL) {
+            return NM_UDP_TUNNEL_SEND_DROPPED;
+        }
+        memcpy(copy, payload, length);
+        sender->waiting = copy;
+        split.payload = copy;
+    }
+    // The id is used from here on, also if a fragment is lost later.
     uint64_t used = *nextDatagramId;
     *nextDatagramId = used + 1;
-    for (uint8_t i = 0; i < split.fragmentCount; i++) {
-        size_t n = nm_udp_tunnel_write_fragment(&split, i, packet, maxDatagramPayload);
-        if (n == 0 || nc_datagram_send(dc, port, packet, n) != NABTO_EC_OK) {
-            break;
-        }
-    }
+    sender->split = split;
+    sender->nextFragment = 0;
+    send_fragments(sender);
     if (used == NM_UDP_TUNNEL_MAX_DATAGRAM_ID) {
         return NM_UDP_TUNNEL_SEND_CLOSE_CONNECTION;
     }
     return NM_UDP_TUNNEL_SEND_OK;
+}
+
+/**
+ * Send the fragments of the current payload which fit the free slots, wait
+ * for slots for the rest.
+ */
+void send_fragments(struct nm_udp_tunnel_sender* sender)
+{
+    struct nc_datagram_connection* dc = sender->dc;
+    size_t maxDatagramPayload = nc_datagram_max_payload(dc, sender->port);
+    uint8_t packet[NC_DATAGRAM_PACKET_SIZE];
+    while (sender->nextFragment < sender->split.fragmentCount && nc_datagram_send_capacity(dc) > 0) {
+        size_t n = nm_udp_tunnel_write_fragment(&sender->split, sender->nextFragment, packet, maxDatagramPayload);
+        if (n == 0 || nc_datagram_send(dc, sender->port, packet, n) != NABTO_EC_OK) {
+            // The rest of the payload cannot be reassembled anyway.
+            break;
+        }
+        sender->nextFragment++;
+    }
+    if (sender->nextFragment < sender->split.fragmentCount && nc_datagram_send_capacity(dc) == 0 && sender->waiting != NULL) {
+        nc_datagram_wait_for_capacity(dc, &sender->capacityWaiter);
+        return;
+    }
+    np_free(sender->waiting);
+    sender->waiting = NULL;
+    memset(&sender->split, 0, sizeof(sender->split));
+}
+
+void sender_capacity(void* userData)
+{
+    struct nm_udp_tunnel_sender* sender = userData;
+    if (sender->waiting != NULL) {
+        send_fragments(sender);
+    }
 }
 
 np_error_code nm_udp_tunnel_flow_start(struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, struct nm_udp_tunnel_connection* connection, struct nc_client_connection* clientConnection, size_t peerMaxDatagramSize, struct nc_coap_server_request* request)
@@ -96,6 +159,7 @@ np_error_code nm_udp_tunnel_flow_start(struct nm_udp_tunnels* tunnels, struct nm
     flow->idleTimeoutMs = tunnels->idleTimeoutMs;
     flow->maxDatagramSize = tunnels->maxDatagramSize;
     nm_udp_tunnel_reassembler_init(&flow->reassembler, flow->maxDatagramSize);
+    nm_udp_tunnel_sender_init(&flow->sender);
 
     // Udp payloads from the service are limited by both ends, one more byte
     // shows that a packet was larger and truncated by the socket.
@@ -149,6 +213,7 @@ void nm_udp_tunnel_flow_close(struct nm_udp_tunnel_flow* flow, const char* reaso
         nc_coap_server_request_free(flow->createRequest);
         flow->createRequest = NULL;
     }
+    nm_udp_tunnel_sender_deinit(&flow->sender);
     nc_datagram_listener_remove(&flow->listener);
     nn_llist_erase_node(&flow->flowsNode);
     np_event_queue_cancel_event(&flow->pl->eq, flow->timer);
@@ -181,6 +246,7 @@ void flow_release(struct np_ref* ref)
         np_event_queue_destroy_event(&flow->pl->eq, flow->timer);
     }
     nm_udp_tunnel_reassembler_deinit(&flow->reassembler);
+    nm_udp_tunnel_sender_deinit(&flow->sender);
     np_free(flow->recvBuffer);
     np_free(flow->serviceType);
     np_free(flow);
@@ -196,6 +262,9 @@ void bound(np_error_code ec, void* userData)
     flow->createRequest = NULL;
     if (ec == NABTO_EC_OK) {
         ec = nc_datagram_listen(&flow->clientConnection->datagrams, &flow->listener, &datagram_received, flow);
+    }
+    if (ec == NABTO_EC_OK) {
+        nm_udp_tunnel_sender_open(&flow->sender, &flow->clientConnection->datagrams, flow->listener.port, &flow->connection->nextDatagramId, flow->peerMaxDatagramSize);
     }
     if (ec != NABTO_EC_OK) {
         NABTO_LOG_ERROR(LOG, "Could not create a udp tunnel flow: %s", np_error_code_to_string(ec));
@@ -273,7 +342,7 @@ void from_service(struct nm_udp_tunnel_flow* flow, struct np_udp_endpoint* ep, s
         NABTO_LOG_TRACE(LOG, "Dropped a udp packet from the service which is larger than %u bytes", (unsigned)(flow->recvBufferSize - 1));
         return;
     }
-    enum nm_udp_tunnel_send_result r = nm_udp_tunnel_send_payload(&flow->clientConnection->datagrams, flow->listener.port, &flow->connection->nextDatagramId, flow->peerMaxDatagramSize, flow->recvBuffer, length);
+    enum nm_udp_tunnel_send_result r = nm_udp_tunnel_sender_send(&flow->sender, flow->recvBuffer, length);
     if (r == NM_UDP_TUNNEL_SEND_OK) {
         flow->lastActivity = np_timestamp_now_ms(&flow->pl->timestamp);
     } else if (r == NM_UDP_TUNNEL_SEND_CLOSE_CONNECTION) {

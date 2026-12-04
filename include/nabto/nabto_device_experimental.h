@@ -304,8 +304,11 @@ nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds);
  * creates a flow, so a new value applies to flows created afterwards. The
  * default is 2048 bytes.
  *
- * A flow holds buffers of up to this many bytes for its service socket and
- * its reassemblies, so the memory of a flow grows with the value.
+ * A flow holds buffers of up to this many bytes for its service socket, its
+ * reassemblies and one reply waiting for send slots, so the memory of a flow
+ * grows with the value. A reply which needs more fragments than there are
+ * free send slots waits for slots, at most one for each flow. A further
+ * reply which would have to wait meanwhile is dropped.
  *
  * @param device [in]           The device instance.
  * @param maxDatagramSize [in]  1 to 65507 bytes.

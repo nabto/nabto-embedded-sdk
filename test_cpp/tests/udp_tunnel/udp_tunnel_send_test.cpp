@@ -10,7 +10,10 @@
 
 #include <util/test_owner.hpp>
 
+#include <algorithm>
 #include <functional>
+#include <map>
+#include <memory>
 #include <future>
 #include <vector>
 
@@ -31,6 +34,9 @@ class SendFixture {
     ~SendFixture()
     {
         run([this]() {
+            for (auto& s : senders_) {
+                nm_udp_tunnel_sender_deinit(s.second.get());
+            }
             complete();
             nc_datagram_connection_deinit(&dc_);
         });
@@ -65,9 +71,69 @@ class SendFixture {
     enum nm_udp_tunnel_send_result send(uint64_t port, uint64_t* nextId, size_t peerMax, size_t length)
     {
         std::vector<uint8_t> payload(length, 0x42);
+        return sendBytes(port, nextId, peerMax, payload);
+    }
+
+    /**
+     * Send with the sender of the port, one sender for each port as for
+     * each flow.
+     */
+    enum nm_udp_tunnel_send_result sendBytes(uint64_t port, uint64_t* nextId, size_t peerMax, const std::vector<uint8_t>& payload)
+    {
         enum nm_udp_tunnel_send_result r = NM_UDP_TUNNEL_SEND_DROPPED;
-        run([&]() { r = nm_udp_tunnel_send_payload(&dc_, port, nextId, peerMax, payload.data(), payload.size()); });
+        run([&]() {
+            auto it = senders_.find(port);
+            if (it == senders_.end()) {
+                auto sender = std::unique_ptr<struct nm_udp_tunnel_sender>(new struct nm_udp_tunnel_sender);
+                nm_udp_tunnel_sender_init(sender.get());
+                it = senders_.emplace(port, std::move(sender)).first;
+            }
+            nm_udp_tunnel_sender_open(it->second.get(), &dc_, port, nextId, peerMax);
+            r = nm_udp_tunnel_sender_send(it->second.get(), payload.data(), payload.size());
+        });
         return r;
+    }
+
+    /**
+     * Complete sends until nothing is outstanding, as DTLS sending its
+     * queue. Returns the number of rounds.
+     */
+    size_t drain()
+    {
+        size_t rounds = 0;
+        while (true) {
+            bool any = false;
+            run([&]() {
+                any = !pending_.empty();
+                complete();
+            });
+            // The completions run in their own events.
+            run([]() {});
+            if (!any) {
+                return rounds;
+            }
+            rounds++;
+        }
+    }
+
+    /**
+     * Reassemble every packet sent so far like the client does.
+     */
+    std::vector<std::vector<uint8_t> > reassembled(size_t maxDatagramSize)
+    {
+        std::vector<std::vector<uint8_t> > out;
+        struct nm_udp_tunnel_reassembler r;
+        nm_udp_tunnel_reassembler_init(&r, maxDatagramSize);
+        for (auto& p : sent_) {
+            uint64_t port = 0;
+            uint8_t portLength = 0;
+            BOOST_REQUIRE(var_uint_read(p.data() + 1, (uint16_t)(p.size() - 1), &port, &portLength));
+            nm_udp_tunnel_reassembler_handle(&r, p.data() + 1 + portLength, p.size() - 1 - portLength, 0, [](const uint8_t* d, size_t n, void* data) {
+                ((std::vector<std::vector<uint8_t> >*)data)->emplace_back(d, d + n);
+            }, &out);
+        }
+        nm_udp_tunnel_reassembler_deinit(&r);
+        return out;
     }
 
     static np_error_code sender(struct np_dtls_send_context* sendCtx, void* data)
@@ -104,7 +170,17 @@ class SendFixture {
     struct nc_datagram_connection dc_;
     std::vector<std::vector<uint8_t> > sent_;
     std::vector<struct np_dtls_send_context*> pending_;
+    std::map<uint64_t, std::unique_ptr<struct nm_udp_tunnel_sender> > senders_;
 };
+
+std::vector<uint8_t> pattern(size_t length, uint8_t seed)
+{
+    std::vector<uint8_t> p(length);
+    for (size_t i = 0; i < length; i++) {
+        p[i] = (uint8_t)(i * 31 + seed + (i >> 8));
+    }
+    return p;
+}
 
 } // namespace
 
@@ -167,7 +243,7 @@ BOOST_AUTO_TEST_CASE(send_larger_than_peer_max_dropped)
     BOOST_TEST(nextId == 0u);
 }
 
-BOOST_AUTO_TEST_CASE(send_dropped_when_queue_cannot_take_all_fragments)
+BOOST_AUTO_TEST_CASE(fragments_wait_for_free_slots)
 {
     SendFixture f;
     uint64_t nextId = 0;
@@ -176,13 +252,93 @@ BOOST_AUTO_TEST_CASE(send_dropped_when_queue_cannot_take_all_fragments)
         BOOST_TEST(f.send(1, &nextId, 2048, 10) == NM_UDP_TUNNEL_SEND_OK);
     }
     size_t sent = f.sent_.size();
-    // 3 fragments do not fit, no fragment is sent and the id is not used.
-    BOOST_TEST(f.send(1, &nextId, 2048, 2048) == NM_UDP_TUNNEL_SEND_DROPPED);
-    BOOST_TEST(f.sent_.size() == sent);
-    BOOST_TEST(nextId == 0u);
-    // 2 fragments fit.
-    BOOST_TEST(f.send(1, &nextId, 2048, 1472) == NM_UDP_TUNNEL_SEND_OK);
+    // 3 fragments, 2 go now and the last when a slot frees.
+    std::vector<uint8_t> payload = pattern(2048, 1);
+    BOOST_TEST(f.sendBytes(2, &nextId, 2048, payload) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(nextId == 1u);
+    BOOST_TEST(f.sent_.size() == sent + 2);
+    f.drain();
+    BOOST_TEST(f.sent_.size() == sent + 3);
+    auto out = f.reassembled(2048);
+    BOOST_REQUIRE(out.size() == NC_DATAGRAM_MAX_QUEUED - 2 + 1);
+    BOOST_TEST(out.back() == payload, boost::test_tools::per_element());
+}
+
+BOOST_AUTO_TEST_CASE(payload_of_more_than_16_fragments_is_sent_whole)
+{
+    // 16289 bytes need 17 fragments of at most 1018 bytes, one more than
+    // the send queue holds.
+    SendFixture f;
+    uint64_t nextId = 0;
+    std::vector<uint8_t> payload = pattern(16289, 2);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, payload) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED);
+    f.drain();
+    BOOST_TEST(f.sent_.size() == 17u);
+    BOOST_TEST(f.fragmentIds() == std::vector<uint64_t>(17, 0));
+    auto out = f.reassembled(65507);
+    BOOST_REQUIRE(out.size() == 1u);
+    BOOST_TEST(out[0] == payload, boost::test_tools::per_element());
+}
+
+BOOST_AUTO_TEST_CASE(largest_payload_is_sent_whole)
+{
+    SendFixture f;
+    uint64_t nextId = 0;
+    std::vector<uint8_t> payload = pattern(65507, 3);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, payload) == NM_UDP_TUNNEL_SEND_OK);
+    f.drain();
+    // ceil(65507 / 1018) fragments.
+    BOOST_TEST(f.sent_.size() == 65u);
+    auto out = f.reassembled(65507);
+    BOOST_REQUIRE(out.size() == 1u);
+    BOOST_TEST(out[0] == payload, boost::test_tools::per_element());
+    BOOST_TEST(nextId == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(second_waiting_payload_is_dropped_without_an_id)
+{
+    // The budget is one waiting payload for each flow.
+    SendFixture f;
+    uint64_t nextId = 0;
+    std::vector<uint8_t> first = pattern(20000, 4);
+    std::vector<uint8_t> second = pattern(20000, 5);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, first) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, second) == NM_UDP_TUNNEL_SEND_DROPPED);
+    BOOST_TEST(nextId == 1u);
+    // An unfragmented payload finds no free slot either.
+    BOOST_TEST(f.send(1, &nextId, 65507, 100) == NM_UDP_TUNNEL_SEND_DROPPED);
+    // Another flow of the connection may wait at the same time.
+    std::vector<uint8_t> other = pattern(3000, 6);
+    BOOST_TEST(f.sendBytes(2, &nextId, 65507, other) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(nextId == 2u);
+    f.drain();
+    // When the first is out the flow takes a new payload with the next id.
+    std::vector<uint8_t> third = pattern(3000, 7);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, third) == NM_UDP_TUNNEL_SEND_OK);
+    f.drain();
+    BOOST_TEST(nextId == 3u);
+    auto ids = f.fragmentIds();
+    // Every id is used by one payload only: 20 fragments of id 0, 3 of id
+    // 1 and 3 of id 2.
+    BOOST_TEST(std::count(ids.begin(), ids.end(), 0u) == 20);
+    BOOST_TEST(std::count(ids.begin(), ids.end(), 1u) == 3);
+    BOOST_TEST(std::count(ids.begin(), ids.end(), 2u) == 3);
+    auto out = f.reassembled(65507);
+    BOOST_REQUIRE(out.size() == 3u);
+    BOOST_TEST((std::find(out.begin(), out.end(), first) != out.end()));
+    BOOST_TEST((std::find(out.begin(), out.end(), other) != out.end()));
+    BOOST_TEST((std::find(out.begin(), out.end(), third) != out.end()));
+}
+
+BOOST_AUTO_TEST_CASE(waiting_payload_is_freed_when_the_sender_closes)
+{
+    SendFixture f;
+    uint64_t nextId = 0;
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, pattern(30000, 8)) == NM_UDP_TUNNEL_SEND_OK);
+    f.run([&]() { nm_udp_tunnel_sender_deinit(f.senders_[1].get()); });
+    f.drain();
+    BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
