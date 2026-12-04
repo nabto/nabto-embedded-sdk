@@ -3,6 +3,7 @@
 
 #include <core/nc_coap_server.h>
 #include <core/nc_connection_event.h>
+#include <core/nc_datagram.h>
 #include <core/nc_keep_alive.h>
 #include <core/nc_spake2.h>
 #include <core/nc_stream_manager.h>
@@ -50,6 +51,8 @@ struct nc_client_connection {
 
     struct nc_keep_alive_context keepAlive;
     struct np_dtls_send_context keepAliveSendCtx;
+
+    struct nc_datagram_connection datagrams;
 
     // The connection list holds a reference until the connection is
     // destroyed, an outstanding keep alive send holds one through

@@ -1,0 +1,152 @@
+#ifndef NC_DATAGRAM_H_
+#define NC_DATAGRAM_H_
+
+#include <platform/np_dtls.h>
+#include <platform/np_error_code.h>
+#include <platform/np_platform.h>
+#include <platform/np_ref.h>
+
+#include <nn/llist.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Datagrams are an unreliable message transport inside a client connection,
+ * see datagrams.md in the protocol documentation. A datagram packet is one
+ * DTLS record:
+ *
+ *   uint8_t  applicationType (AT_DATAGRAM)
+ *   varint62 datagramPort
+ *   uint8_t  payload[]
+ *
+ * All functions are called from the event queue thread.
+ */
+
+/**
+ * The packet size of a connection: the largest DTLS plaintext a datagram
+ * packet may use, application type and port included. The client SDK uses
+ * the same value.
+ */
+#define NC_DATAGRAM_PACKET_SIZE 1024
+
+/**
+ * Datagrams which have been given to DTLS but are not yet sent, for each
+ * connection. When this many are outstanding new datagrams are dropped.
+ */
+#define NC_DATAGRAM_MAX_QUEUED 16
+
+/**
+ * Dynamic ports are allocated from a counter which starts here and only
+ * increments. Port 0 is not used.
+ */
+#define NC_DATAGRAM_FIRST_DYNAMIC_PORT 1
+
+/**
+ * The largest dynamic port. Ports are carried as uint32 in CoAP payloads.
+ */
+#define NC_DATAGRAM_MAX_DYNAMIC_PORT 0xFFFFFFFFul
+
+struct nc_datagram_connection;
+
+/**
+ * Called with the payload of a datagram for the port of a listener. The
+ * payload is only valid during the call.
+ */
+typedef void (*nc_datagram_receive_callback)(const uint8_t* payload, size_t payloadLength, void* userData);
+
+/**
+ * Hands a datagram packet to DTLS. Same contract as
+ * nc_client_connection_async_send_data: if NABTO_EC_OK is returned the
+ * completion event of the send context is resolved exactly once.
+ */
+typedef np_error_code (*nc_datagram_sender)(struct np_dtls_send_context* sendCtx, void* senderData);
+
+struct nc_datagram_listener {
+    struct nn_llist_node listenersNode;
+    struct nc_datagram_connection* dc;
+    uint64_t port;
+    nc_datagram_receive_callback cb;
+    void* userData;
+};
+
+struct nc_datagram_send;
+
+struct nc_datagram_connection {
+    struct np_platform* pl;
+    struct nn_llist listeners;
+    uint64_t nextPort;
+    // Datagrams given to the sender and not yet completed.
+    size_t queued;
+    // Send slots which are not in use, kept for reuse.
+    struct nc_datagram_send* freeSends;
+    nc_datagram_sender sender;
+    void* senderData;
+    // The owner of the completion events of the sends. It must keep this
+    // structure alive until every send has completed.
+    struct np_ref* owner;
+    bool closed;
+};
+
+void nc_datagram_connection_init(struct nc_datagram_connection* dc, struct np_platform* pl, nc_datagram_sender sender, void* senderData, struct np_ref* owner);
+
+/**
+ * Stop the datagram layer of a connection. Listeners which are still
+ * registered are removed without a callback. Sends which are outstanding
+ * free their slot when they complete.
+ */
+void nc_datagram_connection_deinit(struct nc_datagram_connection* dc);
+
+/**
+ * Listen for datagrams on a new dynamic port. The port is stored in
+ * listener->port. A port is never used again on the connection.
+ *
+ * @retval NABTO_EC_OK  The listener is added.
+ * @retval NABTO_EC_INVALID_STATE  The connection is closed.
+ * @retval NABTO_EC_OUT_OF_CONNECTIONS  The dynamic port space is exhausted.
+ */
+np_error_code nc_datagram_listen(struct nc_datagram_connection* dc, struct nc_datagram_listener* listener, nc_datagram_receive_callback cb, void* userData);
+
+/**
+ * Remove a listener. Datagrams for its port are dropped from now on.
+ */
+void nc_datagram_listener_remove(struct nc_datagram_listener* listener);
+
+/**
+ * The largest payload which can be sent to a port, maxDatagramPayload in the
+ * protocol documentation.
+ */
+size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port);
+
+/**
+ * The number of datagrams which can be sent right now before the send queue
+ * is full.
+ */
+size_t nc_datagram_send_capacity(struct nc_datagram_connection* dc);
+
+/**
+ * Send a datagram. The payload is copied.
+ *
+ * @retval NABTO_EC_OK  The datagram is queued.
+ * @retval NABTO_EC_INVALID_ARGUMENT  The payload is larger than
+ *         nc_datagram_max_payload. Nothing is sent, it is never truncated.
+ * @retval NABTO_EC_FAILED_TO_SEND_PACKET  The send queue is full or the
+ *         sender refused the packet. The datagram is dropped.
+ * @retval NABTO_EC_INVALID_STATE  The connection is closed.
+ * @retval NABTO_EC_OUT_OF_MEMORY
+ */
+np_error_code nc_datagram_send(struct nc_datagram_connection* dc, uint64_t port, const uint8_t* payload, size_t payloadLength);
+
+/**
+ * Handle a received datagram packet, the buffer starts with the application
+ * type. Packets which cannot be parsed or are for a port without a listener
+ * are dropped silently.
+ */
+void nc_datagram_handle_packet(struct nc_datagram_connection* dc, const uint8_t* buffer, size_t bufferSize);
+
+#ifdef __cplusplus
+} // extern c
+#endif
+
+#endif

@@ -9,6 +9,7 @@ enum np_protocol_prefix {
 enum application_data_type {
     AT_KEEP_ALIVE   = 0x04,
     AT_STREAM       = 0x05,
+    AT_DATAGRAM     = 0x06,
     AT_COAP_START   = 0x40,
     AT_COAP_END     = 0x7F
 };

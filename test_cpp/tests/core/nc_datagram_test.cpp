@@ -1,0 +1,346 @@
+#include <boost/test/unit_test.hpp>
+
+#include <test_platform.hpp>
+
+#include <core/nc_datagram.h>
+#include <core/nc_packet.h>
+#include <core/nc_protocol_defines.h>
+#include <platform/np_completion_event.h>
+#include <platform/np_event_queue_wrapper.h>
+
+#include "../dtls/dtls_pair.hpp"
+
+#include <util/test_owner.hpp>
+
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <future>
+#include <vector>
+
+namespace {
+
+nabto::test::TestOwner testOwner;
+
+void runOnEventThread(struct np_platform* pl, std::function<void()> fn)
+{
+    struct Ctx {
+        std::function<void()> fn;
+        std::promise<void> done;
+    } ctx{fn, {}};
+    struct np_event* ev = NULL;
+    np_event_queue_create_event(&pl->eq, [](void* d) {
+        Ctx* c = (Ctx*)d;
+        c->fn();
+        c->done.set_value();
+    }, &ctx, &ev);
+    np_event_queue_post(&pl->eq, ev);
+    ctx.done.get_future().get();
+    np_event_queue_destroy_event(&pl->eq, ev);
+}
+
+/**
+ * A datagram connection with a fake DTLS sender. The sender keeps the send
+ * contexts until the test completes them, like a DTLS connection which has
+ * not sent its queue yet.
+ */
+class DatagramFixture {
+ public:
+    DatagramFixture()
+        : tp_(nabto::test::TestPlatform::create()), pl_(tp_->getPlatform())
+    {
+        run([this]() { nc_datagram_connection_init(&dc_, pl_, &DatagramFixture::sender, this, &testOwner.ref); });
+    }
+
+    ~DatagramFixture()
+    {
+        run([this]() {
+            completeAll(NABTO_EC_OK);
+            nc_datagram_connection_deinit(&dc_);
+        });
+        // Let the completion callbacks run.
+        run([]() {});
+    }
+
+    void run(std::function<void()> fn) { runOnEventThread(pl_, fn); }
+
+    void completeAll(np_error_code ec)
+    {
+        for (auto ctx : pending_) {
+            np_completion_event_resolve(&ctx->ev, ec);
+        }
+        pending_.clear();
+    }
+
+    static np_error_code sender(struct np_dtls_send_context* sendCtx, void* data)
+    {
+        DatagramFixture* self = (DatagramFixture*)data;
+        self->sent_.emplace_back(sendCtx->buffer, sendCtx->buffer + sendCtx->bufferSize);
+        if (self->refuse_) {
+            return NABTO_EC_FAILED_TO_SEND_PACKET;
+        }
+        np_completion_event_arm(&sendCtx->ev);
+        self->pending_.push_back(sendCtx);
+        return NABTO_EC_OK;
+    }
+
+    static void receive(const uint8_t* payload, size_t payloadLength, void* data)
+    {
+        DatagramFixture* self = (DatagramFixture*)data;
+        self->received_.emplace_back(payload, payload + payloadLength);
+    }
+
+    /**
+     * Handle the packet from an allocation of exactly its size, as DTLS hands
+     * it over, so a read past the end is caught by ASan.
+     */
+    void handle(const std::vector<uint8_t>& packet)
+    {
+        uint8_t* buffer = (uint8_t*)malloc(packet.size() == 0 ? 1 : packet.size());
+        if (!packet.empty()) {
+            memcpy(buffer, packet.data(), packet.size());
+        }
+        run([&]() { nc_datagram_handle_packet(&dc_, buffer, packet.size()); });
+        free(buffer);
+    }
+
+    std::unique_ptr<nabto::test::TestPlatform> tp_;
+    struct np_platform* pl_;
+    struct nc_datagram_connection dc_;
+    std::vector<std::vector<uint8_t> > sent_;
+    std::vector<struct np_dtls_send_context*> pending_;
+    std::vector<std::vector<uint8_t> > received_;
+    bool refuse_ = false;
+};
+
+std::vector<uint8_t> packet(uint64_t port, const std::vector<uint8_t>& payload)
+{
+    std::vector<uint8_t> p(1 + 8 + payload.size());
+    p[0] = AT_DATAGRAM;
+    uint8_t* end = var_uint_write_forward(p.data() + 1, port);
+    size_t headerLength = (size_t)(end - p.data());
+    memcpy(p.data() + headerLength, payload.data(), payload.size());
+    p.resize(headerLength + payload.size());
+    return p;
+}
+
+std::vector<uint8_t> pattern(size_t length)
+{
+    std::vector<uint8_t> p(length);
+    for (size_t i = 0; i < length; i++) {
+        p[i] = (uint8_t)(i * 7 + 3);
+    }
+    return p;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(datagram)
+
+BOOST_AUTO_TEST_CASE(application_type_is_0x06)
+{
+    BOOST_TEST(AT_DATAGRAM == 0x06);
+}
+
+BOOST_AUTO_TEST_CASE(ports_never_reused_after_close)
+{
+    DatagramFixture f;
+    std::vector<uint64_t> ports;
+    f.run([&]() {
+        for (int i = 0; i < 5; i++) {
+            struct nc_datagram_listener l;
+            BOOST_REQUIRE(nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f) == NABTO_EC_OK);
+            ports.push_back(l.port);
+            nc_datagram_listener_remove(&l);
+        }
+    });
+    BOOST_TEST(ports.front() == (uint64_t)NC_DATAGRAM_FIRST_DYNAMIC_PORT);
+    for (size_t i = 1; i < ports.size(); i++) {
+        BOOST_TEST(ports[i] == ports[i - 1] + 1);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(port_space_exhausted)
+{
+    DatagramFixture f;
+    f.run([&]() {
+        f.dc_.nextPort = NC_DATAGRAM_MAX_DYNAMIC_PORT;
+        struct nc_datagram_listener l1;
+        struct nc_datagram_listener l2;
+        BOOST_TEST(nc_datagram_listen(&f.dc_, &l1, &DatagramFixture::receive, &f) == NABTO_EC_OK);
+        BOOST_TEST(l1.port == (uint64_t)NC_DATAGRAM_MAX_DYNAMIC_PORT);
+        BOOST_TEST(nc_datagram_listen(&f.dc_, &l2, &DatagramFixture::receive, &f) == NABTO_EC_OUT_OF_CONNECTIONS);
+        nc_datagram_listener_remove(&l1);
+    });
+}
+
+BOOST_AUTO_TEST_CASE(datagram_is_dispatched_to_its_port)
+{
+    DatagramFixture f;
+    struct nc_datagram_listener a;
+    struct nc_datagram_listener b;
+    f.run([&]() {
+        nc_datagram_listen(&f.dc_, &a, &DatagramFixture::receive, &f);
+        nc_datagram_listen(&f.dc_, &b, &DatagramFixture::receive, &f);
+    });
+    f.handle(packet(b.port, {1, 2, 3}));
+    BOOST_REQUIRE(f.received_.size() == 1u);
+    BOOST_TEST(f.received_[0] == std::vector<uint8_t>({1, 2, 3}));
+    f.run([&]() {
+        nc_datagram_listener_remove(&a);
+        nc_datagram_listener_remove(&b);
+    });
+}
+
+BOOST_AUTO_TEST_CASE(empty_payload_is_delivered)
+{
+    DatagramFixture f;
+    struct nc_datagram_listener l;
+    f.run([&]() { nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f); });
+    f.handle(packet(l.port, {}));
+    BOOST_REQUIRE(f.received_.size() == 1u);
+    BOOST_TEST(f.received_[0].empty());
+    f.run([&]() { nc_datagram_listener_remove(&l); });
+}
+
+BOOST_AUTO_TEST_CASE(datagram_for_closed_port_dropped)
+{
+    DatagramFixture f;
+    struct nc_datagram_listener l;
+    f.run([&]() { nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f); });
+    uint64_t port = l.port;
+    f.run([&]() { nc_datagram_listener_remove(&l); });
+    f.handle(packet(port, {1, 2, 3}));
+    // A port which was never opened.
+    f.handle(packet(port + 100, {1, 2, 3}));
+    BOOST_TEST(f.received_.empty());
+    // There is no reset or error message.
+    BOOST_TEST(f.sent_.empty());
+}
+
+BOOST_AUTO_TEST_CASE(malformed_packets_dropped)
+{
+    DatagramFixture f;
+    struct nc_datagram_listener l;
+    f.run([&]() { nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f); });
+    // No port.
+    f.handle({AT_DATAGRAM});
+    // A 2 byte varint port which is cut off.
+    f.handle({AT_DATAGRAM, 0x40});
+    // An 8 byte varint port which is cut off.
+    f.handle({AT_DATAGRAM, 0xC0, 0, 0, 0, 0, 0, 0});
+    BOOST_TEST(f.received_.empty());
+    f.run([&]() { nc_datagram_listener_remove(&l); });
+}
+
+BOOST_AUTO_TEST_CASE(max_payload_depends_on_port_length)
+{
+    DatagramFixture f;
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == (size_t)(NC_DATAGRAM_PACKET_SIZE - 2));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 63) == (size_t)(NC_DATAGRAM_PACKET_SIZE - 2));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == (size_t)(NC_DATAGRAM_PACKET_SIZE - 3));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16384) == (size_t)(NC_DATAGRAM_PACKET_SIZE - 5));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == (size_t)(NC_DATAGRAM_PACKET_SIZE - 9));
+    });
+}
+
+BOOST_AUTO_TEST_CASE(packet_format)
+{
+    DatagramFixture f;
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, 5, (const uint8_t*)"\x01\x02", 2) == NABTO_EC_OK);
+        BOOST_TEST(nc_datagram_send(&f.dc_, 300, NULL, 0) == NABTO_EC_OK);
+    });
+    BOOST_REQUIRE(f.sent_.size() == 2u);
+    BOOST_TEST(f.sent_[0] == std::vector<uint8_t>({0x06, 0x05, 0x01, 0x02}));
+    BOOST_TEST(f.sent_[1] == std::vector<uint8_t>({0x06, 0x41, 0x2C}));
+}
+
+BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
+{
+    DatagramFixture f;
+    std::vector<uint8_t> max = pattern(NC_DATAGRAM_PACKET_SIZE - 2);
+    std::vector<uint8_t> tooLarge = pattern(NC_DATAGRAM_PACKET_SIZE - 1);
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, tooLarge.data(), tooLarge.size()) == NABTO_EC_INVALID_ARGUMENT);
+        // With a 2 byte port the largest payload is one byte smaller.
+        BOOST_TEST(nc_datagram_send(&f.dc_, 64, max.data(), max.size()) == NABTO_EC_INVALID_ARGUMENT);
+    });
+    BOOST_TEST(f.sent_.empty());
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, max.data(), max.size()) == NABTO_EC_OK);
+    });
+    BOOST_REQUIRE(f.sent_.size() == 1u);
+    BOOST_TEST(f.sent_[0].size() == (size_t)NC_DATAGRAM_PACKET_SIZE);
+    BOOST_TEST(std::vector<uint8_t>(f.sent_[0].begin() + 2, f.sent_[0].end()) == max);
+}
+
+BOOST_AUTO_TEST_CASE(full_send_queue_drops)
+{
+    DatagramFixture f;
+    f.run([&]() {
+        for (size_t i = 0; i < NC_DATAGRAM_MAX_QUEUED; i++) {
+            BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_OK);
+        }
+        BOOST_TEST(nc_datagram_send_capacity(&f.dc_) == 0u);
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"y", 1) == NABTO_EC_FAILED_TO_SEND_PACKET);
+    });
+    BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED);
+    // Completing one send makes room for one more.
+    f.run([&]() {
+        np_completion_event_resolve(&f.pending_.front()->ev, NABTO_EC_OK);
+        f.pending_.erase(f.pending_.begin());
+    });
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send_capacity(&f.dc_) == 1u);
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"z", 1) == NABTO_EC_OK);
+    });
+    BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED + 1);
+}
+
+BOOST_AUTO_TEST_CASE(refused_send_frees_the_slot)
+{
+    DatagramFixture f;
+    f.refuse_ = true;
+    f.run([&]() {
+        for (size_t i = 0; i < NC_DATAGRAM_MAX_QUEUED + 2; i++) {
+            BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_FAILED_TO_SEND_PACKET);
+        }
+        BOOST_TEST(nc_datagram_send_capacity(&f.dc_) == (size_t)NC_DATAGRAM_MAX_QUEUED);
+    });
+}
+
+BOOST_AUTO_TEST_CASE(send_after_deinit_fails)
+{
+    DatagramFixture f;
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_OK);
+        nc_datagram_connection_deinit(&f.dc_);
+        BOOST_TEST(nc_datagram_send(&f.dc_, 1, (const uint8_t*)"x", 1) == NABTO_EC_INVALID_STATE);
+        struct nc_datagram_listener l;
+        BOOST_TEST(nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f) == NABTO_EC_INVALID_STATE);
+        // The outstanding send completes after the deinit and frees its slot.
+        f.completeAll(NABTO_EC_ABORTED);
+    });
+    f.run([]() {});
+}
+
+#ifndef NABTO_DEVICE_DTLS_CLIENT_ONLY
+BOOST_AUTO_TEST_CASE(packet_size_fits_a_dtls_record)
+{
+    // A full datagram packet is accepted by the DTLS modules in both
+    // directions and delivered unmodified.
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::DtlsPair pair(*tp);
+    pair.connect();
+    std::vector<uint8_t> full = packet(1, pattern(NC_DATAGRAM_PACKET_SIZE - 2));
+    BOOST_REQUIRE(full.size() == (size_t)NC_DATAGRAM_PACKET_SIZE);
+    BOOST_TEST(pair.serverSendBytes(full) == NABTO_EC_OK);
+    BOOST_TEST(pair.clientReceivedBytes_ == full);
+    BOOST_TEST(pair.clientSendBytes(full) == NABTO_EC_OK);
+    BOOST_TEST(pair.serverReceivedBytes_ == full);
+}
+#endif
+
+BOOST_AUTO_TEST_SUITE_END()

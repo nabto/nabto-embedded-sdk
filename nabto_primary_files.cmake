@@ -82,6 +82,7 @@ set(ne_core_src
   ${root_dir}/src/core/nc_rendezvous.c
   ${root_dir}/src/core/nc_stun.c
   ${root_dir}/src/core/nc_packet.c
+  ${root_dir}/src/core/nc_datagram.c
   ${root_dir}/src/core/nc_keep_alive.c
   ${root_dir}/src/core/nc_attacher.c
   ${root_dir}/src/core/nc_attacher_watchdog.c
