@@ -257,7 +257,7 @@ void create_flow_iam(bool allow, void* userData1, void* userData2, void* userDat
         // The flow answers the request.
         return;
     }
-    if (ec == NABTO_EC_OUT_OF_CONNECTIONS) {
+    if (nm_udp_tunnel_is_capacity_error(ec)) {
         respond_error(request, NABTO_COAP_CODE(4,29));
     } else if (ec == NABTO_EC_NOT_SUPPORTED) {
         // Datagrams are not supported on virtual connections.

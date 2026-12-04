@@ -239,6 +239,11 @@ struct nm_udp_tunnel_connection* nm_udp_tunnels_get_connection(struct nm_udp_tun
     return connection;
 }
 
+bool nm_udp_tunnel_is_capacity_error(np_error_code ec)
+{
+    return ec == NABTO_EC_OUT_OF_CONNECTIONS || ec == NABTO_EC_UDP_SOCKET_CREATION_ERROR;
+}
+
 np_error_code nm_udp_tunnel_flow_create(struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, uint64_t connectionRef, size_t peerMaxDatagramSize, struct nc_coap_server_request* request)
 {
     struct nc_connection* conn = nc_connections_connection_from_ref(&tunnels->device->connections, connectionRef);

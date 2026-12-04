@@ -238,6 +238,14 @@ np_error_code nm_udp_tunnel_flow_create(struct nm_udp_tunnels* tunnels, struct n
 np_error_code nm_udp_tunnel_flow_close_by_port(struct nm_udp_tunnels* tunnels, uint64_t connectionRef, uint64_t datagramPort);
 
 /**
+ * Whether a flow could not be created because the device cannot create
+ * more flows, which is 4.29 to the client: the flow limits, no dynamic
+ * datagram port left or no socket, most likely out of descriptors. Other
+ * errors are faults, 5.00.
+ */
+bool nm_udp_tunnel_is_capacity_error(np_error_code ec);
+
+/**
  * The datagramId counter of a connection. Exposed for tests.
  */
 struct nm_udp_tunnel_connection* nm_udp_tunnels_get_connection(struct nm_udp_tunnels* tunnels, uint64_t connectionRef);

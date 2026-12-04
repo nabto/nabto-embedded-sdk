@@ -268,7 +268,8 @@ void bound(np_error_code ec, void* userData)
     }
     if (ec != NABTO_EC_OK) {
         NABTO_LOG_ERROR(LOG, "Could not create a udp tunnel flow: %s", np_error_code_to_string(ec));
-        nc_coap_server_send_error_response(request, (nabto_coap_code)(NABTO_COAP_CODE(5,00)), NULL);
+        nabto_coap_code code = nm_udp_tunnel_is_capacity_error(ec) ? (nabto_coap_code)(NABTO_COAP_CODE(4,29)) : (nabto_coap_code)(NABTO_COAP_CODE(5,00));
+        nc_coap_server_send_error_response(request, code, NULL);
         nc_coap_server_request_free(request);
         nm_udp_tunnel_flow_close(flow, "failed");
         return;

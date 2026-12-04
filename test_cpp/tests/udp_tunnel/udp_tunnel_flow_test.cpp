@@ -67,7 +67,23 @@ void brokenRecvWait(struct np_udp_socket* sock, struct np_completion_event* comp
     np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_ERROR);
 }
 
-enum class Sockets { REAL, WINDOWS, BROKEN };
+/**
+ * Binding fails as when no socket can be created, e.g. out of descriptors,
+ * or with another socket error.
+ */
+void noSocketBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
+{
+    (void)sock; (void)port;
+    np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_CREATION_ERROR);
+}
+
+void faultyBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
+{
+    (void)sock; (void)port;
+    np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_ERROR);
+}
+
+enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, FAULTY_BIND };
 
 /**
  * One flow of the udp tunnel module on a real platform. The client
@@ -93,8 +109,12 @@ class FlowFixture {
             wrappedUdp = *realUdp;
             if (sockets == Sockets::WINDOWS) {
                 wrappedUdp.recv_from = &windowsRecvFrom;
-            } else {
+            } else if (sockets == Sockets::BROKEN) {
                 wrappedUdp.async_recv_wait = &brokenRecvWait;
+            } else if (sockets == Sockets::NO_SOCKET) {
+                wrappedUdp.async_bind_port = &noSocketBind;
+            } else {
+                wrappedUdp.async_bind_port = &faultyBind;
             }
             pl_->udp.mptr = &wrappedUdp;
         }
@@ -176,6 +196,14 @@ class FlowFixture {
     /**
      * Start a flow and wait for the response to its creation request.
      */
+    /**
+     * Use up the dynamic datagram ports of the connection.
+     */
+    void exhaustDatagramPorts()
+    {
+        run([this]() { clientConnection_->datagrams.nextPort = NC_DATAGRAM_MAX_DYNAMIC_PORT + 1; });
+    }
+
     Response startFlow()
     {
         struct nc_coap_server_request* request = static_cast<struct nc_coap_server_request*>(np_calloc(1, sizeof(struct nc_coap_server_request)));
@@ -443,6 +471,32 @@ BOOST_AUTO_TEST_CASE(flow_closes_when_its_socket_fails)
     BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
     // The failed wait is resolved in an event, this one runs after it.
     f.run([]() {});
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_without_a_datagram_port_is_429)
+{
+    // The device cannot create more flows: 4.29, as for a flow limit.
+    FlowFixture f;
+    f.exhaustDatagramPorts();
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_without_a_socket_is_429)
+{
+    FlowFixture f(Sockets::NO_SOCKET);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_with_a_socket_fault_is_500)
+{
+    FlowFixture f(Sockets::FAULTY_BIND);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(5,00));
     BOOST_TEST(f.flowCount() == 0u);
 }
 
