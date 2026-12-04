@@ -1,0 +1,385 @@
+#include <boost/test/unit_test.hpp>
+
+#include <test_platform.hpp>
+
+#include <core/nc_client_connection.h>
+#include <core/nc_coap_server.h>
+#include <core/nc_datagram.h>
+#include <core/nc_device.h>
+#include <core/nc_packet.h>
+#include <core/nc_protocol_defines.h>
+#include <modules/udp_tunnel/nm_udp_tunnel.h>
+#include <modules/udp_tunnel/nm_udp_tunnel_flow.h>
+#include <platform/np_allocator.h>
+#include <platform/np_completion_event.h>
+#include <platform/np_event_queue_wrapper.h>
+
+#include <util/test_owner.hpp>
+
+#include <boost/asio.hpp>
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+nabto::test::TestOwner flowTestOwner;
+
+const std::chrono::milliseconds waitTimeout(5000);
+
+/**
+ * Reads like Winsock: a datagram larger than the buffer fails the read with
+ * WSAEMSGSIZE, which the libevent module reports as a socket error. The
+ * datagram is consumed as on POSIX. A datagram of exactly the buffer size
+ * is taken as too large too, the flow drops those anyway.
+ */
+const struct np_udp_functions* realUdp = NULL;
+struct np_udp_functions wrappedUdp;
+
+np_error_code windowsRecvFrom(struct np_udp_socket* sock, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize, size_t* recvSize)
+{
+    np_error_code ec = realUdp->recv_from(sock, ep, buffer, bufferSize, recvSize);
+    if (ec == NABTO_EC_OK && *recvSize >= bufferSize) {
+        return NABTO_EC_UDP_SOCKET_ERROR;
+    }
+    return ec;
+}
+
+/**
+ * A broken socket: every read fails and the packet stays.
+ */
+std::mutex brokenMutex;
+std::condition_variable brokenCondition;
+size_t brokenReads = 0;
+
+np_error_code brokenRecvFrom(struct np_udp_socket* sock, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize, size_t* recvSize)
+{
+    (void)sock; (void)ep; (void)buffer; (void)bufferSize; (void)recvSize;
+    std::lock_guard<std::mutex> lock(brokenMutex);
+    brokenReads++;
+    brokenCondition.notify_all();
+    return NABTO_EC_UDP_SOCKET_ERROR;
+}
+
+enum class Sockets { REAL, WINDOWS, BROKEN };
+
+/**
+ * One flow of the udp tunnel module on a real platform. The client
+ * connection is only its datagram transport, whose packets are kept by the
+ * test, and the flow creation request is a virtual CoAP request whose
+ * response the test reads. The service is a udp socket of the test.
+ */
+class FlowFixture {
+ public:
+    struct Response {
+        nabto_coap_code code;
+        std::vector<uint8_t> payload;
+    };
+
+    explicit FlowFixture(Sockets sockets = Sockets::REAL)
+        : tp_(nabto::test::TestPlatform::create()), pl_(tp_->getPlatform()),
+          serviceSocket_(io_, boost::asio::ip::udp::endpoint(boost::asio::ip::address_v4::loopback(), 0))
+    {
+        if (sockets != Sockets::REAL) {
+            realUdp = pl_->udp.mptr;
+            wrappedUdp = *realUdp;
+            wrappedUdp.recv_from = sockets == Sockets::WINDOWS ? &windowsRecvFrom : &brokenRecvFrom;
+            pl_->udp.mptr = &wrappedUdp;
+            brokenReads = 0;
+        }
+        device_ = static_cast<struct nc_device_context*>(calloc(1, sizeof(struct nc_device_context)));
+        clientConnection_ = static_cast<struct nc_client_connection*>(calloc(1, sizeof(struct nc_client_connection)));
+        device_->pl = pl_;
+        memset(&tunnels_, 0, sizeof(tunnels_));
+        tunnels_.device = device_;
+        tunnels_.maxDatagramSize = NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE;
+        tunnels_.idleTimeoutMs = 120000;
+        nn_llist_init(&tunnels_.flows);
+        memset(&service_, 0, sizeof(service_));
+        service_.address.type = NABTO_IPV4;
+        service_.address.ip.v4[0] = 127;
+        service_.address.ip.v4[3] = 1;
+        service_.port = serviceSocket_.local_endpoint().port();
+        service_.id = (char*)"echo";
+        service_.type = (char*)"udp";
+        memset(&connection_, 0, sizeof(connection_));
+        connection_.connectionRef = 1;
+        run([this]() {
+            nc_datagram_connection_init(&clientConnection_->datagrams, pl_, &FlowFixture::sender, this, &flowTestOwner.ref);
+        });
+        liveBaseline_ = pl_->refTracker.live;
+    }
+
+    ~FlowFixture()
+    {
+        run([this]() {
+            while (!nn_llist_empty(&tunnels_.flows)) {
+                struct nn_llist_iterator it = nn_llist_begin(&tunnels_.flows);
+                nm_udp_tunnel_flow_close((struct nm_udp_tunnel_flow*)nn_llist_get_item(&it), "test done");
+            }
+            nc_datagram_connection_deinit(&clientConnection_->datagrams);
+        });
+        // The flows are freed when the platform has resolved their socket
+        // operations.
+        size_t live = 0;
+        for (int i = 0; i < 1000; i++) {
+            run([&]() { live = pl_->refTracker.live; });
+            if (live == liveBaseline_) {
+                break;
+            }
+        }
+        BOOST_TEST(live == liveBaseline_);
+        for (auto request : requests_) {
+            nn_string_map_deinit(&request->virRequest->parameters);
+            np_free(request->virRequest->respPayload);
+            np_free(request->virRequest);
+            np_free(request);
+        }
+        if (realUdp != NULL) {
+            pl_->udp.mptr = realUdp;
+            realUdp = NULL;
+        }
+        free(clientConnection_);
+        free(device_);
+    }
+
+    void run(std::function<void()> fn)
+    {
+        struct Ctx {
+            std::function<void()> fn;
+            std::promise<void> done;
+        } ctx{fn, {}};
+        struct np_event* ev = NULL;
+        np_event_queue_create_event(&pl_->eq, [](void* d) {
+            Ctx* c = (Ctx*)d;
+            c->fn();
+            c->done.set_value();
+        }, &ctx, &ev);
+        np_event_queue_post(&pl_->eq, ev);
+        ctx.done.get_future().get();
+        np_event_queue_destroy_event(&pl_->eq, ev);
+    }
+
+    /**
+     * Start a flow and wait for the response to its creation request.
+     */
+    Response startFlow()
+    {
+        struct nc_coap_server_request* request = static_cast<struct nc_coap_server_request*>(np_calloc(1, sizeof(struct nc_coap_server_request)));
+        struct nc_coap_server_virtual_request* virRequest = static_cast<struct nc_coap_server_virtual_request*>(np_calloc(1, sizeof(struct nc_coap_server_virtual_request)));
+        BOOST_REQUIRE(request != NULL);
+        BOOST_REQUIRE(virRequest != NULL);
+        request->isVirtual = true;
+        request->virRequest = virRequest;
+        nn_string_map_init(&virRequest->parameters, np_allocator_get());
+        virRequest->handler = &FlowFixture::responseReady;
+        virRequest->handlerData = this;
+        requests_.push_back(request);
+        responded_ = std::promise<Response>();
+        np_error_code ec = NABTO_EC_OK;
+        run([&]() { ec = nm_udp_tunnel_flow_start(&tunnels_, &service_, &connection_, clientConnection_, 65507, request); });
+        BOOST_REQUIRE(ec == NABTO_EC_OK);
+        auto f = responded_.get_future();
+        BOOST_REQUIRE(f.wait_for(waitTimeout) == std::future_status::ready);
+        return f.get();
+    }
+
+    size_t flowCount()
+    {
+        size_t n = 0;
+        run([&]() { n = nm_udp_tunnels_flows_by_type(&tunnels_, "udp"); });
+        return n;
+    }
+
+    /**
+     * A datagram from the client with an unfragmented udp payload.
+     */
+    void fromClient(uint64_t port, const std::vector<uint8_t>& payload)
+    {
+        std::vector<uint8_t> packet(1 + 8 + 1 + payload.size());
+        packet[0] = AT_DATAGRAM;
+        uint8_t* end = var_uint_write_forward(packet.data() + 1, port);
+        BOOST_REQUIRE(end != NULL);
+        size_t header = end - packet.data();
+        packet[header] = 0x00;
+        std::copy(payload.begin(), payload.end(), packet.begin() + header + 1);
+        packet.resize(header + 1 + payload.size());
+        run([&]() { nc_datagram_handle_packet(&clientConnection_->datagrams, packet.data(), packet.size()); });
+    }
+
+    /**
+     * Receive on the service socket, returns false on timeout.
+     */
+    bool serviceReceive(std::vector<uint8_t>& payload, boost::asio::ip::udp::endpoint& from)
+    {
+        std::vector<uint8_t> buffer(65536);
+        bool received = false;
+        serviceSocket_.async_receive_from(boost::asio::buffer(buffer), from, [&](const boost::system::error_code& ec, std::size_t n) {
+            if (!ec) {
+                buffer.resize(n);
+                received = true;
+            }
+        });
+        io_.restart();
+        io_.run_for(waitTimeout);
+        if (!received) {
+            serviceSocket_.cancel();
+            io_.restart();
+            io_.run();
+            return false;
+        }
+        payload = buffer;
+        return true;
+    }
+
+    void serviceSend(const boost::asio::ip::udp::endpoint& to, const std::vector<uint8_t>& payload)
+    {
+        serviceSocket_.send_to(boost::asio::buffer(payload), to);
+    }
+
+    /**
+     * Wait for the flow to send the unfragmented udp payload to the client.
+     */
+    bool waitForPayloadToClient(const std::vector<uint8_t>& payload)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return sentCondition_.wait_for(lock, waitTimeout, [&]() {
+            for (auto& p : toClient_) {
+                if (p == payload) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    static uint64_t datagramPort(const Response& r)
+    {
+        auto info = nlohmann::json::from_cbor(r.payload);
+        return info["DatagramPort"].get<uint64_t>();
+    }
+
+ private:
+    static void responseReady(np_error_code ec, struct nc_coap_server_request* request, void* userData)
+    {
+        (void)ec;
+        FlowFixture* self = (FlowFixture*)userData;
+        struct nc_coap_server_virtual_request* v = request->virRequest;
+        Response r;
+        r.code = v->respStatusCode;
+        if (v->respPayload != NULL) {
+            const uint8_t* p = (const uint8_t*)v->respPayload;
+            r.payload.assign(p, p + v->respPayloadSize);
+        }
+        self->responded_.set_value(r);
+    }
+
+    static np_error_code sender(struct np_dtls_send_context* sendCtx, void* data)
+    {
+        FlowFixture* self = (FlowFixture*)data;
+        uint8_t* p = sendCtx->buffer;
+        size_t n = sendCtx->bufferSize;
+        uint64_t port = 0;
+        uint8_t portLength = 0;
+        if (n > 1 && var_uint_read(p + 1, (uint16_t)(n - 1), &port, &portLength) && n > 1u + portLength) {
+            uint8_t* tunnelPayload = p + 1 + portLength;
+            if (tunnelPayload[0] == 0x00) {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                self->toClient_.emplace_back(tunnelPayload + 1, p + n);
+                self->sentCondition_.notify_all();
+            }
+        }
+        np_completion_event_arm(&sendCtx->ev);
+        np_completion_event_resolve(&sendCtx->ev, NABTO_EC_OK);
+        return NABTO_EC_OK;
+    }
+
+    std::unique_ptr<nabto::test::TestPlatform> tp_;
+    struct np_platform* pl_;
+    boost::asio::io_context io_;
+    boost::asio::ip::udp::socket serviceSocket_;
+    struct nc_device_context* device_ = NULL;
+    struct nc_client_connection* clientConnection_ = NULL;
+    struct nm_udp_tunnels tunnels_;
+    struct nm_udp_tunnel_service service_;
+    struct nm_udp_tunnel_connection connection_;
+    std::vector<struct nc_coap_server_request*> requests_;
+    std::promise<Response> responded_;
+    size_t liveBaseline_ = 0;
+    std::mutex mutex_;
+    std::condition_variable sentCondition_;
+    std::vector<std::vector<uint8_t> > toClient_;
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(udp_tunnel)
+
+BOOST_AUTO_TEST_CASE(flow_forwards_both_ways)
+{
+    FlowFixture f;
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+
+    std::vector<uint8_t> hello = { 'h', 'e', 'l', 'l', 'o' };
+    f.fromClient(port, hello);
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+    BOOST_TEST(received == hello, boost::test_tools::per_element());
+
+    std::vector<uint8_t> reply = { 'r', 'e', 'p', 'l', 'y' };
+    f.serviceSend(flowEndpoint, reply);
+    BOOST_TEST(f.waitForPayloadToClient(reply));
+}
+
+BOOST_AUTO_TEST_CASE(flow_survives_a_failed_read)
+{
+    // A service reply larger than the receive buffer fails the read on
+    // Windows. That packet is lost, the flow and the replies after it are
+    // not.
+    FlowFixture f(Sockets::WINDOWS);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    f.serviceSend(flowEndpoint, std::vector<uint8_t>(3000, 0x02));
+    std::vector<uint8_t> small = { 's', 'm', 'a', 'l', 'l' };
+    f.serviceSend(flowEndpoint, small);
+    BOOST_TEST(f.waitForPayloadToClient(small));
+    BOOST_TEST(f.flowCount() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_closes_when_every_read_fails)
+{
+    FlowFixture f(Sockets::BROKEN);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    f.serviceSend(flowEndpoint, std::vector<uint8_t>(3, 0x02));
+    {
+        std::unique_lock<std::mutex> lock(brokenMutex);
+        BOOST_REQUIRE(brokenCondition.wait_for(lock, waitTimeout, []() { return brokenReads >= 16; }));
+    }
+    // The reads ran in an event, this one runs after it.
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
