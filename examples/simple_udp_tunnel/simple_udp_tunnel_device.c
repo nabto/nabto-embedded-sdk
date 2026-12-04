@@ -404,9 +404,14 @@ bool parse_service(const char* s, struct service* service)
 {
     char port[16];
     unsigned long value = 0;
-    if ((s = next_field(s, ':', service->id, sizeof(service->id))) == NULL ||
-        (s = next_field(s, ':', service->type, sizeof(service->type))) == NULL ||
-        (s = next_field(s, ':', service->host, sizeof(service->host))) == NULL ||
+    s = next_field(s, ':', service->id, sizeof(service->id));
+    if (s != NULL) {
+        s = next_field(s, ':', service->type, sizeof(service->type));
+    }
+    if (s != NULL) {
+        s = next_field(s, ':', service->host, sizeof(service->host));
+    }
+    if (s == NULL ||
         next_field(s, ':', port, sizeof(port)) == NULL ||
         !parse_number(port, 65535, &value)) {
         return false;
@@ -418,8 +423,8 @@ bool parse_service(const char* s, struct service* service)
 bool parse_flow_limit(const char* s, struct flow_limit* limit)
 {
     unsigned long value = 0;
-    if ((s = next_field(s, ':', limit->type, sizeof(limit->type))) == NULL ||
-        !parse_number(s, 1000000, &value)) {
+    s = next_field(s, ':', limit->type, sizeof(limit->type));
+    if (s == NULL || !parse_number(s, 1000000, &value)) {
         return false;
     }
     limit->limit = value;

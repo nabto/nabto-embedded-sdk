@@ -34,11 +34,13 @@ extern "C" {
 /**
  * What a datagram packet needs in a communication buffer besides its DTLS
  * plaintext, as listed in datagrams.md: connection header 16, DTLS record
- * header 13, CCM explicit nonce 8 and the larger CCM tag of 16. A build
- * with a small communication buffer gets a packet size below
- * NC_DATAGRAM_PACKET_SIZE.
+ * header 13, CCM explicit nonce 8 and the larger CCM tag of 16. The last 12
+ * bytes are a margin for wolfSSL, which reserves room for a DTLS handshake
+ * header when it computes the largest application data record for its mtu
+ * (wolfSSL_GetMaxFragSize) and refuses a larger write. A build with a small
+ * communication buffer gets a packet size below NC_DATAGRAM_PACKET_SIZE.
  */
-#define NC_DATAGRAM_BUFFER_OVERHEAD (16 + 13 + 8 + 16)
+#define NC_DATAGRAM_BUFFER_OVERHEAD (16 + 13 + 8 + 16 + 12)
 
 /**
  * Datagrams which have been given to DTLS but are not yet sent, for each

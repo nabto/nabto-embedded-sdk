@@ -392,6 +392,7 @@ bool respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t 
 void respond_error(struct nc_coap_server_request* request, uint16_t code)
 {
     // OOM is impossible with a NULL message.
+    //NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) coap codes are any uint16_t
     nc_coap_server_send_error_response(request, (nabto_coap_code)code, NULL);
     nc_coap_server_request_free(request);
 }
