@@ -341,6 +341,42 @@ BOOST_AUTO_TEST_CASE(packet_size_fits_a_dtls_record)
     BOOST_TEST(pair.clientSendBytes(full) == NABTO_EC_OK);
     BOOST_TEST(pair.serverReceivedBytes_ == full);
 }
+
+namespace {
+uint16_t (*realBufferSize)(struct np_communication_buffer*) = NULL;
+uint16_t smallBufferSize(struct np_communication_buffer* buf)
+{
+    uint16_t size = realBufferSize(buf);
+    return size < 1024 ? size : 1024;
+}
+}
+
+BOOST_AUTO_TEST_CASE(max_payload_fits_a_small_communication_buffer)
+{
+    // A build with a 1024 byte communication buffer has less DTLS
+    // plaintext than the 1024 byte packet size. The largest datagram the
+    // datagram layer accepts is accepted by DTLS too.
+    auto tp = nabto::test::TestPlatform::create();
+    struct np_platform* pl = tp->getPlatform();
+    realBufferSize = pl->buf.size;
+    pl->buf.size = &smallBufferSize;
+    {
+        nabto::test::DtlsPair pair(*tp);
+        pair.connect();
+        struct nc_datagram_connection dc;
+        // Nothing is sent on dc, it only gives the limit.
+        nc_datagram_connection_init(&dc, pl, NULL, NULL, &testOwner.ref);
+        size_t max = nc_datagram_max_payload(&dc, 1);
+        BOOST_TEST(max < (size_t)(NC_DATAGRAM_PACKET_SIZE - 2));
+        std::vector<uint8_t> largest = packet(1, pattern(max));
+        BOOST_TEST(pair.serverSendBytes(largest) == NABTO_EC_OK);
+        BOOST_TEST(pair.clientReceivedBytes_ == largest);
+        BOOST_TEST(pair.clientSendBytes(largest) == NABTO_EC_OK);
+        BOOST_TEST(pair.serverReceivedBytes_ == largest);
+        nc_datagram_connection_deinit(&dc);
+    }
+    pl->buf.size = realBufferSize;
+}
 #endif
 
 BOOST_AUTO_TEST_SUITE_END()

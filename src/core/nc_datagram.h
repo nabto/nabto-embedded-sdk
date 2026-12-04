@@ -32,6 +32,15 @@ extern "C" {
 #define NC_DATAGRAM_PACKET_SIZE 1024
 
 /**
+ * What a datagram packet needs in a communication buffer besides its DTLS
+ * plaintext, as listed in datagrams.md: connection header 16, DTLS record
+ * header 13, CCM explicit nonce 8 and the larger CCM tag of 16. A build
+ * with a small communication buffer gets a packet size below
+ * NC_DATAGRAM_PACKET_SIZE.
+ */
+#define NC_DATAGRAM_BUFFER_OVERHEAD (16 + 13 + 8 + 16)
+
+/**
  * Datagrams which have been given to DTLS but are not yet sent, for each
  * connection. When this many are outstanding new datagrams are dropped.
  */
@@ -87,6 +96,8 @@ struct nc_datagram_connection {
     // structure alive until every send has completed.
     struct np_ref* owner;
     bool closed;
+    // The packet size of the connection, 0 until it is known.
+    size_t packetSize;
 };
 
 void nc_datagram_connection_init(struct nc_datagram_connection* dc, struct np_platform* pl, nc_datagram_sender sender, void* senderData, struct np_ref* owner);
@@ -115,7 +126,9 @@ void nc_datagram_listener_remove(struct nc_datagram_listener* listener);
 
 /**
  * The largest payload which can be sent to a port, maxDatagramPayload in the
- * protocol documentation.
+ * protocol documentation. The packet size is NC_DATAGRAM_PACKET_SIZE or less
+ * if the communication buffer cannot hold that much plaintext. It is 0 while
+ * no communication buffer can be allocated to learn its size.
  */
 size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port);
 

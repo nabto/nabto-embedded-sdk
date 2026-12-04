@@ -87,10 +87,26 @@ size_t port_length(uint64_t port)
     return (size_t)(var_uint_write_forward(buffer, port) - buffer);
 }
 
+static size_t packet_size(struct nc_datagram_connection* dc)
+{
+    if (dc->packetSize == 0) {
+        struct np_communication_buffer* buf = dc->pl->buf.allocate();
+        if (buf == NULL) {
+            return 0;
+        }
+        size_t size = dc->pl->buf.size(buf);
+        dc->pl->buf.free(buf);
+        size_t plaintext = size > NC_DATAGRAM_BUFFER_OVERHEAD ? size - NC_DATAGRAM_BUFFER_OVERHEAD : 0;
+        dc->packetSize = plaintext < NC_DATAGRAM_PACKET_SIZE ? plaintext : NC_DATAGRAM_PACKET_SIZE;
+    }
+    return dc->packetSize;
+}
+
 size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port)
 {
-    (void)dc;
-    return NC_DATAGRAM_PACKET_SIZE - 1 - port_length(port);
+    size_t size = packet_size(dc);
+    size_t header = 1 + port_length(port);
+    return size > header ? size - header : 0;
 }
 
 size_t nc_datagram_send_capacity(struct nc_datagram_connection* dc)
