@@ -207,6 +207,79 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
 
 
 
+/*************************
+ * Udp tunnels
+ *************************/
+
+/**
+ * Add a udp tunnel service to the device. A client opens flows to the
+ * service, each flow tunnels the udp packets of one udp source on the client
+ * side to host:port in datagrams on the connection.
+ *
+ * Flows are authorized by the IAM actions UdpTunnel:GetService and
+ * UdpTunnel:Connect with the attributes UdpTunnel:ServiceId and
+ * UdpTunnel:ServiceType. Listing services uses UdpTunnel:ListServices.
+ *
+ * @param device [in]        The device instance.
+ * @param serviceId [in]     The unique id of the service.
+ * @param serviceType [in]   The type of the service, e.g. dns, rtp, wireguard.
+ * @param host [in]          The IPv4 address of the udp service, e.g. "127.0.0.1".
+ * @param port [in]          The udp port of the service.
+ * @retval NABTO_DEVICE_EC_OK if the service was added.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if the host could not be parsed as IPv4.
+ * @retval NABTO_DEVICE_EC_IN_USE if a service with the id exists.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the service could not be allocated.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_add_udp_tunnel_service(NabtoDevice* device, const char* serviceId, const char* serviceType, const char* host, uint16_t port);
+
+/**
+ * Remove a udp tunnel service. Its open flows are closed.
+ *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service to remove.
+ * @retval NABTO_DEVICE_EC_OK if the service was removed.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_remove_udp_tunnel_service(NabtoDevice* device, const char* serviceId);
+
+/**
+ * Add a key-value pair to the metadata of a udp tunnel service. An existing
+ * value for the key is overwritten.
+ *
+ * @retval NABTO_DEVICE_EC_OK if the key-value pair was added.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the pair could not be stored.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_add_udp_tunnel_service_metadata(NabtoDevice* device, const char* serviceId, const char* key, const char* value);
+
+/**
+ * Remove a key-value pair from the metadata of a udp tunnel service.
+ *
+ * @retval NABTO_DEVICE_EC_OK if the pair was removed or did not exist.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_remove_udp_tunnel_service_metadata(NabtoDevice* device, const char* serviceId, const char* key);
+
+/**
+ * Limit the number of concurrent udp tunnel flows to services of a type.
+ * The device allows at most 32 flows in total regardless of this limit. A
+ * flow request above a limit is answered with 429. Existing flows are not
+ * closed when a limit is lowered.
+ *
+ * @param device [in]       The device instance.
+ * @param serviceType [in]  The type of services to limit.
+ * @param limit [in]        The largest number of flows to services of the type.
+ * @retval NABTO_DEVICE_EC_OK if the limit is set.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the limit could not be stored.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_limit_udp_tunnel_flows(NabtoDevice* device, const char* serviceType, size_t limit);
+
+
 #ifdef __cplusplus
 } // extern c #endif
 #endif

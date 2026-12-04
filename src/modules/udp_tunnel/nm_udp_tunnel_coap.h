@@ -1,0 +1,28 @@
+#ifndef NM_UDP_TUNNEL_COAP_H_
+#define NM_UDP_TUNNEL_COAP_H_
+
+#include <platform/np_error_code.h>
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct nm_udp_tunnels;
+struct nc_coap_server_context;
+struct nc_coap_server_request;
+
+np_error_code nm_udp_tunnel_coap_init(struct nm_udp_tunnels* tunnels, struct nc_coap_server_context* server);
+void nm_udp_tunnel_coap_deinit(struct nm_udp_tunnels* tunnels);
+
+/**
+ * Answer a flow creation request with 201 and free the request.
+ */
+void nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort);
+
+#ifdef __cplusplus
+} // extern c
+#endif
+
+#endif

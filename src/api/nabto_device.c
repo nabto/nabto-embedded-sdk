@@ -194,6 +194,13 @@ NabtoDevice* NABTO_DEVICE_API nabto_device_new(void)
         }
     }
 
+    ec = nm_udp_tunnels_init(&dev->udpTunnels, &dev->core);
+    if (ec != NABTO_EC_OK) {
+        NABTO_LOG_ERROR(LOG, "Failed to start udp tunnelling module");
+        nabto_device_new_resolve_failure(dev);
+        return NULL;
+    }
+
     nn_llist_init(&dev->listeners);
 
 #if defined(NABTO_DEVICE_FUTURE_QUEUE)
@@ -232,6 +239,7 @@ void NABTO_DEVICE_API nabto_device_stop(NabtoDevice* device)
     if (dev->pl.tcp.mptr != NULL) {
         nm_tcp_tunnels_deinit(&dev->tcpTunnels);
     }
+    nm_udp_tunnels_deinit(&dev->udpTunnels);
     nc_device_stop(&dev->core);
 
     dev->closing = true;

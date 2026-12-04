@@ -1,0 +1,212 @@
+#ifndef NM_UDP_TUNNEL_H_
+#define NM_UDP_TUNNEL_H_
+
+#include "nm_udp_tunnel_codec.h"
+
+#include <core/nc_client_connection.h>
+#include <core/nc_connection_event.h>
+#include <core/nc_datagram.h>
+#include <platform/interfaces/np_udp.h>
+#include <platform/np_completion_event.h>
+#include <platform/np_platform.h>
+#include <platform/np_ref.h>
+
+#include <nn/llist.h>
+#include <nn/string_int_map.h>
+#include <nn/string_map.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Udp tunnels, see udp_tunnels.md in the protocol documentation. A service
+ * is a host and udp port on the device side. A flow tunnels the packets of
+ * one udp source on the client side to a service, it has its own udp socket
+ * on the device and its own datagram port on the connection.
+ */
+
+struct nc_device_context;
+struct nc_coap_server_resource;
+struct nc_coap_server_request;
+
+/**
+ * The largest udp payload the device receives on a flow, the device's
+ * MaxDatagramSize.
+ */
+#define NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE 2048
+#define NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE 65507
+
+/**
+ * The flows on the device, across all services and connections.
+ */
+#define NM_UDP_TUNNEL_DEFAULT_MAX_FLOWS 32
+
+#define NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS 120000
+
+/**
+ * Udp payloads for the service which wait for the socket, for each flow.
+ */
+#define NM_UDP_TUNNEL_MAX_SERVICE_SEND_QUEUE 8
+
+struct nm_udp_tunnel_service {
+    struct nn_llist_node servicesNode;
+    struct nm_udp_tunnels* tunnels;
+    struct np_ip_address address;
+    uint16_t port;
+    char* id;
+    char* type;
+    struct nn_string_map metadata;
+    // Identifies the service across asynchronous IAM checks, a removed
+    // service is not found by its weak pointer.
+    void* weakPtr;
+};
+
+/**
+ * State the udp tunnels keep for each connection which has had a flow.
+ */
+struct nm_udp_tunnel_connection {
+    struct nn_llist_node connectionsNode;
+    uint64_t connectionRef;
+    // The datagramId of the next fragmented udp payload sent on the
+    // connection, shared by all its flows. It never wraps.
+    uint64_t nextDatagramId;
+};
+
+struct nm_udp_tunnel_service_send {
+    struct nm_udp_tunnel_service_send* next;
+    size_t length;
+    uint8_t data[1];
+};
+
+enum nm_udp_tunnel_flow_state {
+    NM_UDP_TUNNEL_FLOW_BINDING,
+    NM_UDP_TUNNEL_FLOW_OPEN,
+    NM_UDP_TUNNEL_FLOW_CLOSED
+};
+
+struct nm_udp_tunnel_flow {
+    struct nn_llist_node flowsNode;
+    struct nm_udp_tunnels* tunnels;
+    struct np_platform* pl;
+    enum nm_udp_tunnel_flow_state state;
+    // The service is not referenced after the flow is closed.
+    struct nm_udp_tunnel_service* service;
+    char* serviceType;
+    struct nm_udp_tunnel_connection* connection;
+    struct nc_client_connection* clientConnection;
+    uint64_t connectionRef;
+
+    struct nc_datagram_listener listener;
+    struct np_udp_socket* socket;
+    struct np_udp_endpoint serviceEndpoint;
+
+    // The flow creation request, answered when the socket is bound.
+    struct nc_coap_server_request* createRequest;
+
+    struct np_completion_event bindEvent;
+    struct np_completion_event recvWaitEvent;
+    struct np_completion_event sendEvent;
+
+    uint8_t* recvBuffer;
+    size_t recvBufferSize;
+    // Packets for the service, the first is being sent.
+    struct nm_udp_tunnel_service_send* sendQueue;
+    size_t sendQueueLength;
+    struct np_udp_endpoint sendEndpoint;
+
+    struct nm_udp_tunnel_reassembler reassembler;
+    size_t peerMaxDatagramSize;
+
+    uint32_t lastActivity;
+    struct np_event* timer;
+
+    // Held while the flow is open and by each outstanding operation.
+    struct np_ref ref;
+};
+
+struct nm_udp_tunnels {
+    struct nc_device_context* device;
+    struct nn_llist services;
+    struct nn_llist connections;
+    struct nn_llist flows;
+    struct nn_string_int_map limitsByType;
+    size_t maxFlows;
+    size_t maxDatagramSize;
+    uint32_t idleTimeoutMs;
+    uint8_t* weakPtrCounter;
+    struct nc_connection_events_listener connectionEvents;
+
+    struct nc_coap_server_resource* coapListServices;
+    struct nc_coap_server_resource* coapGetService;
+    struct nc_coap_server_resource* coapCreateFlow;
+    struct nc_coap_server_resource* coapDeleteFlow;
+};
+
+np_error_code nm_udp_tunnels_init(struct nm_udp_tunnels* tunnels, struct nc_device_context* device);
+void nm_udp_tunnels_deinit(struct nm_udp_tunnels* tunnels);
+
+np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port);
+
+/**
+ * Remove a service, its flows are closed.
+ */
+np_error_code nm_udp_tunnel_service_remove(struct nm_udp_tunnels* tunnels, const char* id);
+np_error_code nm_udp_tunnel_service_add_metadata(struct nm_udp_tunnels* tunnels, const char* serviceId, const char* key, const char* value);
+np_error_code nm_udp_tunnel_service_remove_metadata(struct nm_udp_tunnels* tunnels, const char* serviceId, const char* key);
+np_error_code nm_udp_tunnel_limit_flows_by_type(struct nm_udp_tunnels* tunnels, const char* type, size_t limit);
+
+/**
+ * Settings which have no public API yet. Seconds are carried as uint32 in
+ * CoAP, so the idle timeout is a whole number of seconds.
+ */
+void nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t seconds);
+
+struct nm_udp_tunnel_service* nm_udp_tunnels_find_service(struct nm_udp_tunnels* tunnels, const char* id);
+struct nm_udp_tunnel_service* nm_udp_tunnels_find_service_by_weak_ptr(struct nm_udp_tunnels* tunnels, void* weakPtr);
+size_t nm_udp_tunnels_flows_by_type(struct nm_udp_tunnels* tunnels, const char* type);
+
+/**
+ * Check the limits and create a flow for a connection. The flow answers the
+ * request when its socket is bound. On error the request is not touched.
+ *
+ * @retval NABTO_EC_OK  The flow is created and owns the request.
+ * @retval NABTO_EC_OUT_OF_CONNECTIONS  A flow limit is reached, 429.
+ * @retval NABTO_EC_NOT_SUPPORTED  The connection does not support datagrams.
+ * @retval NABTO_EC_INVALID_CONNECTION  The connection is closed.
+ */
+np_error_code nm_udp_tunnel_flow_create(struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, uint64_t connectionRef, size_t peerMaxDatagramSize, struct nc_coap_server_request* request);
+
+/**
+ * Close the flow with the datagram port on the connection.
+ *
+ * @retval NABTO_EC_NOT_FOUND  There is no such flow on the connection.
+ */
+np_error_code nm_udp_tunnel_flow_close_by_port(struct nm_udp_tunnels* tunnels, uint64_t connectionRef, uint64_t datagramPort);
+
+/**
+ * The datagramId counter of a connection. Exposed for tests.
+ */
+struct nm_udp_tunnel_connection* nm_udp_tunnels_get_connection(struct nm_udp_tunnels* tunnels, uint64_t connectionRef);
+
+enum nm_udp_tunnel_send_result {
+    NM_UDP_TUNNEL_SEND_OK,
+    NM_UDP_TUNNEL_SEND_DROPPED,
+    // The payload is sent or dropped and the connection has to be closed,
+    // the largest datagramId has been used.
+    NM_UDP_TUNNEL_SEND_CLOSE_CONNECTION
+};
+
+/**
+ * Send a udp payload to the client in datagrams for a port. A fragmented
+ * payload uses *nextDatagramId and increments it. A payload is dropped if it
+ * is larger than peerMaxDatagramSize, needs more than 255 fragments or the
+ * datagram send queue cannot take all of its packets.
+ */
+enum nm_udp_tunnel_send_result nm_udp_tunnel_send_payload(struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize, const uint8_t* payload, size_t length);
+
+#ifdef __cplusplus
+} // extern c
+#endif
+
+#endif

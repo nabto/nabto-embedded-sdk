@@ -123,6 +123,7 @@ set(ne_api_src
   ${root_dir}/src/api/nabto_device_future.c
   ${root_dir}/src/api/nabto_device_tcp_probe.c
   ${root_dir}/src/api/nabto_device_tcp_tunnelling.c
+  ${root_dir}/src/api/nabto_device_udp_tunnelling.c
   ${root_dir}/src/api/nabto_device_error.c
   ${root_dir}/src/api/nabto_device_integration.c
   ${root_dir}/src/api/nabto_device_password_authentication.c
@@ -227,7 +228,10 @@ set(ne_tcp_tunnels_src
   )
 
 set(ne_udp_tunnels_src
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel.c
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_coap.c
   ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_codec.c
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_flow.c
   )
 
 set(ne_communication_buffer_src
