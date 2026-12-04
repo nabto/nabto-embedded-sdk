@@ -9,6 +9,8 @@
 
 #include <tinycbor/cbor.h>
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -138,9 +140,25 @@ void get_service(struct nc_coap_server_request* request, void* data)
     }
 }
 
+void nm_udp_tunnel_format_address(const struct np_ip_address* address, char* buffer, size_t bufferSize)
+{
+    memset(buffer, 0, bufferSize);
+    if (address->type == NABTO_IPV4) {
+        const uint8_t* ip = address->ip.v4;
+        snprintf(buffer, bufferSize, "%" PRIu8 ".%" PRIu8 ".%" PRIu8 ".%" PRIu8, ip[0], ip[1], ip[2], ip[3]);
+    } else if (address->type == NABTO_IPV6) {
+        const uint8_t* ip = address->ip.v6;
+        snprintf(buffer, bufferSize, "%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
+                 ip[0], ip[1], ip[2], ip[3], ip[4], ip[5], ip[6], ip[7], ip[8], ip[9], ip[10], ip[11], ip[12], ip[13], ip[14], ip[15]);
+    }
+}
+
 static size_t encode_service(void* data, uint8_t* buffer, size_t bufferSize)
 {
     struct nm_udp_tunnel_service* service = data;
+    // Both encoding passes must see the same host.
+    char host[40];
+    nm_udp_tunnel_format_address(&service->address, host, sizeof(host));
     CborEncoder encoder;
     CborEncoder map;
     CborEncoder metadata;
@@ -151,7 +169,7 @@ static size_t encode_service(void* data, uint8_t* buffer, size_t bufferSize)
         cbor_err_not_oom(cbor_encode_text_stringz(&map, "Type")) ||
         cbor_err_not_oom(cbor_encode_text_stringz(&map, service->type)) ||
         cbor_err_not_oom(cbor_encode_text_stringz(&map, "Host")) ||
-        cbor_err_not_oom(cbor_encode_text_stringz(&map, np_ip_address_to_string(&service->address))) ||
+        cbor_err_not_oom(cbor_encode_text_stringz(&map, host)) ||
         cbor_err_not_oom(cbor_encode_text_stringz(&map, "Port")) ||
         cbor_err_not_oom(cbor_encode_uint(&map, service->port)) ||
         cbor_err_not_oom(cbor_encode_text_stringz(&map, "Metadata")) ||

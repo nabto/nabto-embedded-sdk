@@ -9,6 +9,7 @@
 #include <core/nc_packet.h>
 #include <core/nc_protocol_defines.h>
 #include <modules/udp_tunnel/nm_udp_tunnel.h>
+#include <modules/udp_tunnel/nm_udp_tunnel_coap.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_flow.h>
 #include <platform/np_allocator.h>
 #include <platform/np_completion_event.h>
@@ -421,6 +422,28 @@ BOOST_AUTO_TEST_CASE(failed_flow_limit_update_keeps_the_old_limit)
     BOOST_REQUIRE(!nn_string_int_map_is_end(&it));
     BOOST_TEST(nn_string_int_map_value(&it) == (ec == NABTO_EC_OK ? 5 : 1));
     nn_string_int_map_deinit(&tunnels.limitsByType);
+}
+
+BOOST_AUTO_TEST_CASE(service_host_is_formatted_like_nn)
+{
+    // The Host of a service response is formatted into a buffer of its own,
+    // the text is the one nn_ip_address_to_string gives.
+    struct np_ip_address v4;
+    v4.type = NABTO_IPV4;
+    uint8_t a4[4] = { 10, 200, 3, 255 };
+    memcpy(v4.ip.v4, a4, 4);
+    struct np_ip_address v6;
+    v6.type = NABTO_IPV6;
+    for (uint8_t i = 0; i < 16; i++) {
+        v6.ip.v6[i] = (uint8_t)(i * 17);
+    }
+    char host[40];
+    nm_udp_tunnel_format_address(&v4, host, sizeof(host));
+    BOOST_TEST(std::string(host) == "10.200.3.255");
+    BOOST_TEST(std::string(host) == std::string(np_ip_address_to_string(&v4)));
+    nm_udp_tunnel_format_address(&v6, host, sizeof(host));
+    BOOST_TEST(std::string(host) == "0011:2233:4455:6677:8899:aabb:ccdd:eeff");
+    BOOST_TEST(std::string(host) == std::string(np_ip_address_to_string(&v6)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
