@@ -72,7 +72,8 @@ void nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, uint32_t se
 
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)
 {
-    if (id == NULL || type == NULL) {
+    // An empty id cannot be addressed, a CoAP path drops empty segments.
+    if (id == NULL || type == NULL || *id == '\0') {
         return NABTO_EC_INVALID_ARGUMENT;
     }
     if (nm_udp_tunnels_find_service(tunnels, id) != NULL) {

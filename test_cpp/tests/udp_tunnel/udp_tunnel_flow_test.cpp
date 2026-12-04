@@ -446,4 +446,19 @@ BOOST_AUTO_TEST_CASE(service_host_is_formatted_like_nn)
     BOOST_TEST(std::string(host) == std::string(np_ip_address_to_string(&v6)));
 }
 
+BOOST_AUTO_TEST_CASE(service_with_empty_id_is_rejected)
+{
+    // A CoAP path drops an empty segment, such a service could never be
+    // looked up or used.
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    nn_llist_init(&tunnels.services);
+    struct np_ip_address address;
+    address.type = NABTO_IPV4;
+    uint8_t a4[4] = { 127, 0, 0, 1 };
+    memcpy(address.ip.v4, a4, 4);
+    BOOST_TEST(nm_udp_tunnel_service_add(&tunnels, "", "udp", &address, 7) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nn_llist_empty(&tunnels.services));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
