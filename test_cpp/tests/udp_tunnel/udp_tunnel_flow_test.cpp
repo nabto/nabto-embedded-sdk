@@ -17,6 +17,7 @@
 #include <nabto/nabto_device_experimental.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
+#include <platform/np_logging.h>
 #include <platform/np_timestamp_wrapper.h>
 
 #include <util/failing_allocator.hpp>
@@ -26,6 +27,9 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <thread>
 #include <algorithm>
 #include <condition_variable>
 #include <functional>
@@ -82,6 +86,73 @@ void faultyBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_
     (void)sock; (void)port;
     np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_ERROR);
 }
+
+/**
+ * Records when the flows log that they closed, and the reason. Installed
+ * as the np_log function while it lives, the previous one is restored. It
+ * must be created after the test platform, which sets np_log.
+ */
+class FlowCloseLog {
+ public:
+    struct Close {
+        uint64_t port;
+        std::string reason;
+        std::chrono::steady_clock::time_point at;
+    };
+
+    FlowCloseLog() : previous_(np_log.log)
+    {
+        instance_ = this;
+        np_log.log = &FlowCloseLog::log;
+    }
+
+    ~FlowCloseLog()
+    {
+        np_log.log = previous_;
+        instance_ = NULL;
+    }
+
+    /**
+     * Wait for the close of the flow with the given port.
+     */
+    bool waitForClose(uint64_t port, std::chrono::milliseconds timeout, Close& close)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, timeout, [&]() {
+            for (auto& c : closes_) {
+                if (c.port == port) {
+                    close = c;
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+ private:
+    static void log(uint32_t severity, uint32_t module, uint32_t line, const char* file, const char* fmt, va_list args)
+    {
+        (void)severity; (void)module; (void)line; (void)file;
+        auto at = std::chrono::steady_clock::now();
+        char buffer[512];
+        vsnprintf(buffer, sizeof(buffer), fmt, args);
+        unsigned long long port = 0;
+        char reason[128];
+        if (sscanf(buffer, "Udp tunnel flow closed, port: %llu, reason: %127[^\n]", &port, reason) == 2) {
+            std::lock_guard<std::mutex> lock(instance_->mutex_);
+            instance_->closes_.push_back(Close{ port, reason, at });
+            instance_->cv_.notify_all();
+        }
+    }
+
+    static FlowCloseLog* instance_;
+    void (*previous_)(uint32_t, uint32_t, uint32_t, const char*, const char*, va_list);
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<Close> closes_;
+};
+
+FlowCloseLog* FlowCloseLog::instance_ = NULL;
 
 enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, FAULTY_BIND };
 
@@ -628,6 +699,65 @@ BOOST_AUTO_TEST_CASE(flow_advertises_the_idle_timeout_set_before_it_was_created)
     BOOST_TEST(flowTimeout == 7000u);
     FlowFixture::Response second = f.startFlow();
     BOOST_TEST(nlohmann::json::from_cbor(second.payload)["IdleTimeout"].get<uint64_t>() == 9u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_without_packets_closes_at_its_idle_timeout)
+{
+    FlowFixture f;
+    // After the fixture, whose test platform installs its own log function.
+    FlowCloseLog closeLog;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_idle_timeout(f.tunnels(), 1) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    // The flow's idle time starts when it answers 2.01.
+    auto created = std::chrono::steady_clock::now();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+
+    FlowCloseLog::Close close;
+    BOOST_REQUIRE(closeLog.waitForClose(port, std::chrono::milliseconds(3000), close));
+    auto after = std::chrono::duration_cast<std::chrono::milliseconds>(close.at - created).count();
+    BOOST_TEST(close.reason == "idle timeout");
+    BOOST_TEST(after >= 950, "closed " << after << " ms after it was created");
+    BOOST_TEST(after <= 1250, "closed " << after << " ms after it was created");
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(packets_in_both_directions_postpone_the_idle_timeout)
+{
+    FlowFixture f;
+    // After the fixture, whose test platform installs its own log function.
+    FlowCloseLog closeLog;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_idle_timeout(f.tunnels(), 1) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    FlowCloseLog::Close close;
+
+    // A packet from the client 600 ms in.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    // A packet from the service 600 ms later, after the deadline the flow
+    // had without the client packet.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    BOOST_TEST(!closeLog.waitForClose(port, std::chrono::milliseconds(0), close), "closed although the client sent a packet");
+    std::vector<uint8_t> reply = { 'r', 'e', 'p', 'l', 'y' };
+    auto replied = std::chrono::steady_clock::now();
+    f.serviceSend(flowEndpoint, reply);
+    BOOST_REQUIRE(f.waitForPayloadToClient(reply));
+
+    // The deadline the client packet gave has passed now.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    BOOST_TEST(!closeLog.waitForClose(port, std::chrono::milliseconds(0), close), "closed although the service sent a packet");
+
+    BOOST_REQUIRE(closeLog.waitForClose(port, std::chrono::milliseconds(3000), close));
+    auto after = std::chrono::duration_cast<std::chrono::milliseconds>(close.at - replied).count();
+    BOOST_TEST(close.reason == "idle timeout");
+    BOOST_TEST(after >= 950, "closed " << after << " ms after the service packet");
+    BOOST_TEST(after <= 1250, "closed " << after << " ms after the service packet");
 }
 
 BOOST_AUTO_TEST_CASE(api_idle_timeout_is_validated)
