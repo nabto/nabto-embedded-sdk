@@ -100,9 +100,13 @@ int main(int argc, char** argv)
     int status = 1;
 
     device = nabto_device_new();
+    if (device == NULL) {
+        printf("Could not create the device" NEWLINE);
+        return 1;
+    }
     future = nabto_device_future_new(device);
     authorizationListener = nabto_device_listener_new(device);
-    if (device == NULL || future == NULL || authorizationListener == NULL) {
+    if (future == NULL || authorizationListener == NULL) {
         printf("Could not allocate resources" NEWLINE);
         goto cleanup;
     }
