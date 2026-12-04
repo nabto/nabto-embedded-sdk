@@ -221,13 +221,14 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
  * UdpTunnel:ServiceType. Listing services uses UdpTunnel:ListServices.
  *
  * @param device [in]        The device instance.
- * @param serviceId [in]     The unique id of the service.
+ * @param serviceId [in]     The unique id of the service, not empty and
+ *                           without '/', as it is one CoAP path segment.
  * @param serviceType [in]   The type of the service, e.g. dns, rtp, wireguard.
  * @param host [in]          The IPv4 address of the udp service, e.g. "127.0.0.1".
  * @param port [in]          The udp port of the service.
  * @retval NABTO_DEVICE_EC_OK if the service was added.
  * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if the host could not be parsed as IPv4
- *         or the id is empty.
+ *         or the id is empty or contains '/'.
  * @retval NABTO_DEVICE_EC_IN_USE if a service with the id exists.
  * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the service could not be allocated.
  */

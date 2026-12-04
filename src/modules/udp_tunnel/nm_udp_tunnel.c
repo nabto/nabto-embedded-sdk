@@ -85,8 +85,9 @@ np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnel
 
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)
 {
-    // An empty id cannot be addressed, a CoAP path drops empty segments.
-    if (id == NULL || type == NULL || *id == '\0') {
+    // The id is one CoAP path segment: an empty id or one with a slash
+    // cannot be addressed by a client.
+    if (id == NULL || type == NULL || *id == '\0' || strchr(id, '/') != NULL) {
         return NABTO_EC_INVALID_ARGUMENT;
     }
     if (nm_udp_tunnels_find_service(tunnels, id) != NULL) {
