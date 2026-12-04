@@ -305,11 +305,11 @@ void recv_ready(np_error_code ec, void* userData)
         nm_udp_tunnel_flow_close(flow, "socket error");
         return;
     }
-    // A failed read loses one packet. Winsock fails the read of a datagram
-    // larger than the buffer with WSAEMSGSIZE, which the platform reports
-    // as a socket error. Only a socket which fails every read of a wakeup
-    // is taken as broken.
-    int failedReads = 0;
+    // A failed read loses one packet and never closes the flow. Winsock
+    // fails the read of a datagram larger than the buffer with WSAEMSGSIZE
+    // and reports an ICMP port unreachable on the next read, both are
+    // socket errors of the platform which consume what they report. A
+    // socket which is gone fails the wait above.
     for (int i = 0; i < NM_UDP_TUNNEL_MAX_READS && flow->state == NM_UDP_TUNNEL_FLOW_OPEN; i++) {
         struct np_udp_endpoint ep;
         size_t length = 0;
@@ -318,14 +318,10 @@ void recv_ready(np_error_code ec, void* userData)
             break;
         }
         if (ec != NABTO_EC_OK) {
-            failedReads++;
+            NABTO_LOG_TRACE(LOG, "A read from the udp tunnel service socket failed, the packet is lost");
             continue;
         }
         from_service(flow, &ep, length);
-    }
-    if (failedReads == NM_UDP_TUNNEL_MAX_READS) {
-        nm_udp_tunnel_flow_close(flow, "socket error");
-        return;
     }
     if (flow->state == NM_UDP_TUNNEL_FLOW_OPEN) {
         start_recv(flow);

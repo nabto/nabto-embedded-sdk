@@ -58,19 +58,12 @@ np_error_code windowsRecvFrom(struct np_udp_socket* sock, struct np_udp_endpoint
 }
 
 /**
- * A broken socket: every read fails and the packet stays.
+ * A socket which is gone: waiting for a packet fails.
  */
-std::mutex brokenMutex;
-std::condition_variable brokenCondition;
-size_t brokenReads = 0;
-
-np_error_code brokenRecvFrom(struct np_udp_socket* sock, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize, size_t* recvSize)
+void brokenRecvWait(struct np_udp_socket* sock, struct np_completion_event* completionEvent)
 {
-    (void)sock; (void)ep; (void)buffer; (void)bufferSize; (void)recvSize;
-    std::lock_guard<std::mutex> lock(brokenMutex);
-    brokenReads++;
-    brokenCondition.notify_all();
-    return NABTO_EC_UDP_SOCKET_ERROR;
+    (void)sock;
+    np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_ERROR);
 }
 
 enum class Sockets { REAL, WINDOWS, BROKEN };
@@ -97,9 +90,12 @@ class FlowFixture {
         if (sockets != Sockets::REAL) {
             realUdp = pl_->udp.mptr;
             wrappedUdp = *realUdp;
-            wrappedUdp.recv_from = sockets == Sockets::WINDOWS ? &windowsRecvFrom : &brokenRecvFrom;
+            if (sockets == Sockets::WINDOWS) {
+                wrappedUdp.recv_from = &windowsRecvFrom;
+            } else {
+                wrappedUdp.async_recv_wait = &brokenRecvWait;
+            }
             pl_->udp.mptr = &wrappedUdp;
-            brokenReads = 0;
         }
         device_ = static_cast<struct nc_device_context*>(calloc(1, sizeof(struct nc_device_context)));
         clientConnection_ = static_cast<struct nc_client_connection*>(calloc(1, sizeof(struct nc_client_connection)));
@@ -380,9 +376,11 @@ BOOST_AUTO_TEST_CASE(flow_survives_a_failed_read)
     BOOST_TEST(f.flowCount() == 1u);
 }
 
-BOOST_AUTO_TEST_CASE(flow_closes_when_every_read_fails)
+BOOST_AUTO_TEST_CASE(flow_survives_a_batch_of_failed_reads)
 {
-    FlowFixture f(Sockets::BROKEN);
+    // More oversized replies than the reads of one wakeup, which all fail
+    // on Windows. The flow and the reply after them survive.
+    FlowFixture f(Sockets::WINDOWS);
     FlowFixture::Response r = f.startFlow();
     BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
     uint64_t port = FlowFixture::datagramPort(r);
@@ -391,12 +389,25 @@ BOOST_AUTO_TEST_CASE(flow_closes_when_every_read_fails)
     boost::asio::ip::udp::endpoint flowEndpoint;
     BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
 
-    f.serviceSend(flowEndpoint, std::vector<uint8_t>(3, 0x02));
-    {
-        std::unique_lock<std::mutex> lock(brokenMutex);
-        BOOST_REQUIRE(brokenCondition.wait_for(lock, waitTimeout, []() { return brokenReads >= 16; }));
-    }
-    // The reads ran in an event, this one runs after it.
+    std::vector<uint8_t> small = { 's', 'm', 'a', 'l', 'l' };
+    // Sent while the event queue is busy, so one wakeup finds them all.
+    f.run([&]() {
+        for (int i = 0; i < 20; i++) {
+            f.serviceSend(flowEndpoint, std::vector<uint8_t>(3000, 0x02));
+        }
+        f.serviceSend(flowEndpoint, small);
+    });
+    BOOST_TEST(f.waitForPayloadToClient(small));
+    BOOST_TEST(f.flowCount() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_closes_when_its_socket_fails)
+{
+    FlowFixture f(Sockets::BROKEN);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    // The failed wait is resolved in an event, this one runs after it.
+    f.run([]() {});
     BOOST_TEST(f.flowCount() == 0u);
 }
 
