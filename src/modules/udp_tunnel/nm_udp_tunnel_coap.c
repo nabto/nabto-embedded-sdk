@@ -24,7 +24,7 @@ static void delete_flow(struct nc_coap_server_request* request, void* data);
 
 static bool check_service_access(struct nc_coap_server_request* request, struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, const char* action, np_authorization_request_callback cb);
 static bool read_max_datagram_size(struct nc_coap_server_request* request, size_t* maxDatagramSize);
-static void respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t (*encode)(void* data, uint8_t* buffer, size_t bufferSize), void* data);
+static bool respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t (*encode)(void* data, uint8_t* buffer, size_t bufferSize), void* data);
 static void respond_error(struct nc_coap_server_request* request, uint16_t code);
 
 static bool cbor_err_not_oom(CborError e) {
@@ -268,10 +268,10 @@ static size_t encode_flow(void* data, uint8_t* buffer, size_t bufferSize)
     return cbor_encoder_get_extra_bytes_needed(&encoder);
 }
 
-void nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort)
+bool nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort)
 {
     uint64_t values[3] = { datagramPort, tunnels->maxDatagramSize, tunnels->idleTimeoutMs / 1000 };
-    respond_cbor(request, NABTO_COAP_CODE(2,01), &encode_flow, values);
+    return respond_cbor(request, NABTO_COAP_CODE(2,01), &encode_flow, values);
 }
 
 /**
@@ -348,24 +348,27 @@ bool read_max_datagram_size(struct nc_coap_server_request* request, size_t* maxD
     return true;
 }
 
-void respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t (*encode)(void* data, uint8_t* buffer, size_t bufferSize), void* data)
+bool respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t (*encode)(void* data, uint8_t* buffer, size_t bufferSize), void* data)
 {
     size_t bufferSize = encode(data, NULL, 0);
     uint8_t* buffer = bufferSize > 0 ? np_calloc(1, bufferSize) : NULL;
     if (buffer == NULL || encode(data, buffer, bufferSize) != 0) {
         np_free(buffer);
         respond_error(request, NABTO_COAP_CODE(5,00));
-        return;
+        return false;
     }
+    bool ok = true;
     nc_coap_server_response_set_code(request, (nabto_coap_code)code);
     nc_coap_server_response_set_content_format(request, NABTO_COAP_CONTENT_FORMAT_APPLICATION_CBOR);
     if (nc_coap_server_response_set_payload(request, buffer, bufferSize) != NABTO_COAP_ERROR_OK) {
         nc_coap_server_send_error_response(request, (nabto_coap_code)(NABTO_COAP_CODE(5,00)), NULL);
+        ok = false;
     } else {
         nc_coap_server_response_ready(request);
     }
     nc_coap_server_request_free(request);
     np_free(buffer);
+    return ok;
 }
 
 void respond_error(struct nc_coap_server_request* request, uint16_t code)

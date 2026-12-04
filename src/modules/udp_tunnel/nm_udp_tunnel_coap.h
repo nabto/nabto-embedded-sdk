@@ -3,6 +3,7 @@
 
 #include <platform/np_error_code.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -17,9 +18,11 @@ np_error_code nm_udp_tunnel_coap_init(struct nm_udp_tunnels* tunnels, struct nc_
 void nm_udp_tunnel_coap_deinit(struct nm_udp_tunnels* tunnels);
 
 /**
- * Answer a flow creation request with 201 and free the request.
+ * Answer a flow creation request with 201 and free the request. Returns
+ * false if the response could not be built, the request is then answered
+ * with 5.00 and freed.
  */
-void nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort);
+bool nm_udp_tunnel_coap_respond_flow_created(struct nm_udp_tunnels* tunnels, struct nc_coap_server_request* request, uint64_t datagramPort);
 
 #ifdef __cplusplus
 } // extern c

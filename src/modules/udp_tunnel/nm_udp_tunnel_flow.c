@@ -202,10 +202,16 @@ void bound(np_error_code ec, void* userData)
         nm_udp_tunnel_flow_close(flow, "failed");
         return;
     }
+    if (!nm_udp_tunnel_coap_respond_flow_created(flow->tunnels, request, flow->listener.port)) {
+        // The client got 5.00 and does not know the port, the flow would
+        // only hold its quota until the idle timeout.
+        NABTO_LOG_ERROR(LOG, "Could not answer a udp tunnel flow creation");
+        nm_udp_tunnel_flow_close(flow, "failed");
+        return;
+    }
     flow->state = NM_UDP_TUNNEL_FLOW_OPEN;
     NABTO_LOG_INFO(LOG, "Udp tunnel flow created, service: %s, port: %" NABTO_LOG_PRIu64 ", connection: %" NABTO_LOG_PRIu64,
                    flow->service->id, flow->listener.port, flow->connectionRef);
-    nm_udp_tunnel_coap_respond_flow_created(flow->tunnels, request, flow->listener.port);
 
     uint32_t now = np_timestamp_now_ms(&flow->pl->timestamp);
     flow->lastActivity = now;

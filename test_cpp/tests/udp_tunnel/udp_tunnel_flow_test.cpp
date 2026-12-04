@@ -14,6 +14,7 @@
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
 
+#include <util/failing_allocator.hpp>
 #include <util/test_owner.hpp>
 
 #include <boost/asio.hpp>
@@ -380,6 +381,26 @@ BOOST_AUTO_TEST_CASE(flow_closes_when_every_read_fails)
     }
     // The reads ran in an event, this one runs after it.
     BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_closes_when_its_created_response_fails)
+{
+    FlowFixture f;
+    // The CBOR response of a second flow has the same size as the first,
+    // both ports are below 24.
+    FlowFixture::Response first = f.startFlow();
+    BOOST_REQUIRE(first.code == NABTO_COAP_CODE(2,01));
+    size_t responseSize = first.payload.size();
+
+    nabto::test::FailingAllocator allocator;
+    allocator.failSize(responseSize);
+    FlowFixture::Response second = f.startFlow();
+    allocator.disarm();
+    BOOST_TEST(allocator.failures() > 0u);
+    BOOST_TEST(second.code == NABTO_COAP_CODE(5,00));
+    // Only the first flow is left, the client never learned the port of the
+    // second.
+    BOOST_TEST(f.flowCount() == 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
