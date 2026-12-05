@@ -8,6 +8,8 @@
 
 #include <nn/llist.h>
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,8 +58,10 @@ extern "C" {
 
 /**
  * The largest dynamic port. Ports are carried as uint32 in CoAP payloads.
+ * The constant is 64 bit as the port counter is, so that adding one to it
+ * does not wrap where unsigned long is 32 bit, as on Windows.
  */
-#define NC_DATAGRAM_MAX_DYNAMIC_PORT 0xFFFFFFFFul
+#define NC_DATAGRAM_MAX_DYNAMIC_PORT UINT64_C(0xFFFFFFFF)
 
 struct nc_datagram_connection;
 
