@@ -23,6 +23,17 @@ namespace {
 nabto::test::TestOwner testOwner;
 
 /**
+ * Most tests send with the default fragment threshold of 1024 and expect its
+ * fragment sizes, which needs a connection which can carry it with any port.
+ */
+boost::test_tools::assertion_result defaultThresholdFits(boost::unit_test::test_unit_id)
+{
+    boost::test_tools::assertion_result r(NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD >= NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD);
+    r.message() << "the communication buffer of this build cannot carry the default fragment threshold";
+    return r;
+}
+
+/**
  * A datagram connection whose sender keeps the packets until the test
  * completes them.
  */
@@ -205,7 +216,7 @@ std::vector<uint8_t> pattern(size_t length, uint8_t seed)
 
 BOOST_AUTO_TEST_SUITE(udp_tunnel)
 
-BOOST_AUTO_TEST_CASE(send_unfragmented_does_not_use_a_datagram_id)
+BOOST_AUTO_TEST_CASE(send_unfragmented_does_not_use_a_datagram_id, *boost::unit_test::precondition(defaultThresholdFits))
 {
     SendFixture f;
     uint64_t nextId = 0;
@@ -216,7 +227,7 @@ BOOST_AUTO_TEST_CASE(send_unfragmented_does_not_use_a_datagram_id)
     BOOST_TEST(f.sent_[0].size() == 1027u);
 }
 
-BOOST_AUTO_TEST_CASE(default_fragment_threshold_is_1024_for_every_port_length)
+BOOST_AUTO_TEST_CASE(default_fragment_threshold_is_1024_for_every_port_length, *boost::unit_test::precondition(defaultThresholdFits))
 {
     BOOST_TEST(NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD == 1024);
     // Ports with a 1, 2, 4 and 8 byte varint62.
@@ -274,8 +285,8 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_1200)
 
 BOOST_AUTO_TEST_CASE(largest_fragment_threshold_with_an_8_byte_port)
 {
-    // The largest threshold fills the capacity of the connection with the
-    // largest port.
+    // An unfragmented payload of the largest threshold with the largest port
+    // is the largest packet the sender makes.
     SendFixture f;
     f.threshold_ = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD;
     uint64_t nextId = 0;
@@ -284,7 +295,7 @@ BOOST_AUTO_TEST_CASE(largest_fragment_threshold_with_an_8_byte_port)
     std::vector<uint8_t> split = pattern(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1, 14);
     BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_REQUIRE(f.sent_.size() == 1u);
-    BOOST_TEST(f.sent_[0].size() == (size_t)(NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD));
+    BOOST_TEST(f.sent_[0].size() == (size_t)(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD));
     BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(f.sent_.size() == 3u);
     auto out = f.reassembled(2048);
@@ -331,17 +342,17 @@ uint16_t smallBufferSize(struct np_communication_buffer* buf)
 
 BOOST_AUTO_TEST_CASE(threshold_above_the_capacity_of_the_connection_fragments_to_fit)
 {
-    // With a 1024 byte communication buffer the connection cannot carry a
-    // 1024 byte payload in one datagram, the sender fragments it to what the
-    // connection can carry.
-    const size_t capacity = 1024 - NC_DATAGRAM_BUFFER_OVERHEAD;
+    // With a communication buffer of at most 1024 bytes the connection
+    // cannot carry a 1024 byte payload in one datagram, the sender fragments
+    // it to what the connection can carry.
+    const size_t capacity = std::min<size_t>(1024, NABTO_COMMUNICATION_BUFFER_LENGTH) - NC_DATAGRAM_BUFFER_OVERHEAD;
     SendFixture f;
     realBufferSize = f.pl_->buf.size;
     f.pl_->buf.size = &smallBufferSize;
     uint64_t nextId = 0;
     std::vector<uint8_t> payload = pattern(1024, 23);
     BOOST_TEST(f.sendBytes(64, &nextId, 2048, payload) == NM_UDP_TUNNEL_SEND_OK);
-    BOOST_TEST(f.sent_.size() == 2u);
+    BOOST_TEST(f.sent_.size() >= 2u);
     for (auto& p : f.sent_) {
         BOOST_TEST(p.size() <= capacity);
     }
@@ -365,7 +376,7 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_of_1)
     BOOST_TEST(nextId == 0u);
 }
 
-BOOST_AUTO_TEST_CASE(datagram_id_never_repeats)
+BOOST_AUTO_TEST_CASE(datagram_id_never_repeats, *boost::unit_test::precondition(defaultThresholdFits))
 {
     // Two flows on the same connection share the counter.
     SendFixture f;
@@ -385,7 +396,7 @@ BOOST_AUTO_TEST_CASE(datagram_id_never_repeats)
     BOOST_TEST(ids == expected);
 }
 
-BOOST_AUTO_TEST_CASE(connection_closes_at_varint62_max)
+BOOST_AUTO_TEST_CASE(connection_closes_at_varint62_max, *boost::unit_test::precondition(defaultThresholdFits))
 {
     SendFixture f;
     uint64_t nextId = NM_UDP_TUNNEL_MAX_DATAGRAM_ID - 1;
@@ -412,7 +423,7 @@ BOOST_AUTO_TEST_CASE(send_larger_than_peer_max_dropped)
     BOOST_TEST(nextId == 0u);
 }
 
-BOOST_AUTO_TEST_CASE(fragments_wait_for_free_slots)
+BOOST_AUTO_TEST_CASE(fragments_wait_for_free_slots, *boost::unit_test::precondition(defaultThresholdFits))
 {
     SendFixture f;
     uint64_t nextId = 0;
@@ -433,7 +444,7 @@ BOOST_AUTO_TEST_CASE(fragments_wait_for_free_slots)
     BOOST_TEST(out.back() == payload, boost::test_tools::per_element());
 }
 
-BOOST_AUTO_TEST_CASE(payload_of_more_than_16_fragments_is_sent_whole)
+BOOST_AUTO_TEST_CASE(payload_of_more_than_16_fragments_is_sent_whole, *boost::unit_test::precondition(defaultThresholdFits))
 {
     // 16337 bytes need 17 fragments of at most 1021 bytes, one more than
     // the send queue holds.
@@ -450,7 +461,7 @@ BOOST_AUTO_TEST_CASE(payload_of_more_than_16_fragments_is_sent_whole)
     BOOST_TEST(out[0] == payload, boost::test_tools::per_element());
 }
 
-BOOST_AUTO_TEST_CASE(largest_payload_is_sent_whole)
+BOOST_AUTO_TEST_CASE(largest_payload_is_sent_whole, *boost::unit_test::precondition(defaultThresholdFits))
 {
     SendFixture f;
     uint64_t nextId = 0;
@@ -465,7 +476,7 @@ BOOST_AUTO_TEST_CASE(largest_payload_is_sent_whole)
     BOOST_TEST(nextId == 1u);
 }
 
-BOOST_AUTO_TEST_CASE(second_waiting_payload_is_dropped_without_an_id)
+BOOST_AUTO_TEST_CASE(second_waiting_payload_is_dropped_without_an_id, *boost::unit_test::precondition(defaultThresholdFits))
 {
     // The budget is one waiting payload for each flow.
     SendFixture f;

@@ -7,6 +7,7 @@
 #include <core/nc_packet.h>
 #include <core/nc_protocol_defines.h>
 #include <modules/communication_buffer/nm_communication_buffer.h>
+#include <modules/udp_tunnel/nm_udp_tunnel.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
 
@@ -23,6 +24,25 @@
 namespace {
 
 nabto::test::TestOwner testOwner;
+
+/**
+ * The capacity of a connection in this build: the DTLS plaintext of the
+ * communication buffer.
+ */
+const size_t capacity = NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD;
+
+/**
+ * The packet size of a connection which nobody raised: the default, or the
+ * capacity in a build whose communication buffer cannot hold the default.
+ */
+const size_t defaultPacketSize = std::min<size_t>(NC_DATAGRAM_DEFAULT_PACKET_SIZE, capacity);
+
+boost::test_tools::assertion_result capacityAboveDefaultPacketSize(boost::unit_test::test_unit_id)
+{
+    boost::test_tools::assertion_result r(capacity > NC_DATAGRAM_DEFAULT_PACKET_SIZE);
+    r.message() << "the communication buffer of this build cannot hold more than the default packet size";
+    return r;
+}
 
 void runOnEventThread(struct np_platform* pl, std::function<void()> fn)
 {
@@ -240,11 +260,11 @@ BOOST_AUTO_TEST_CASE(max_payload_depends_on_port_length)
 {
     DatagramFixture f;
     f.run([&]() {
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2));
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 63) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2));
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 3));
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16384) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 5));
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 9));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 63) == defaultPacketSize - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == defaultPacketSize - 3);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16384) == defaultPacketSize - 5);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 9);
     });
 }
 
@@ -253,21 +273,21 @@ BOOST_AUTO_TEST_CASE(default_packet_size_is_1034)
     // Room for 1024 bytes of udp payload in a udp tunnel datagram with the
     // largest port: 1 byte type, 8 byte port and 1 byte tunnel flags.
     BOOST_TEST(NC_DATAGRAM_DEFAULT_PACKET_SIZE == 1034);
+    // A build whose communication buffer cannot hold it uses its capacity.
     DatagramFixture f;
     f.run([&]() {
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == 1032u);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == 1025u);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 9);
     });
 }
 
 BOOST_AUTO_TEST_CASE(packet_size_is_raised_up_to_the_capacity)
 {
-    const size_t capacity = NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD;
     DatagramFixture f;
     f.run([&]() {
         // A smaller size than the current one changes nothing.
         nc_datagram_raise_packet_size(&f.dc_, 100);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2));
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
         // 1200 with the default communication buffer, the capacity of the
         // build if that is smaller.
         const size_t raised = std::min<size_t>(1200, capacity);
@@ -283,9 +303,11 @@ BOOST_AUTO_TEST_CASE(packet_size_is_raised_up_to_the_capacity)
     });
 }
 
-BOOST_AUTO_TEST_CASE(packet_of_a_raised_packet_size_is_sent_whole)
+BOOST_AUTO_TEST_CASE(packet_of_a_raised_packet_size_is_sent_whole, *boost::unit_test::precondition(capacityAboveDefaultPacketSize))
 {
-    const size_t capacity = NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD;
+    // A send slot made for the default packet size is too small for a
+    // packet of a raised packet size, which needs a capacity above the
+    // default packet size to exist.
     DatagramFixture f;
     std::vector<uint8_t> small = pattern(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2);
     std::vector<uint8_t> large = pattern(capacity - 2);
@@ -320,8 +342,8 @@ BOOST_AUTO_TEST_CASE(packet_format)
 BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
 {
     DatagramFixture f;
-    std::vector<uint8_t> max = pattern(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2);
-    std::vector<uint8_t> tooLarge = pattern(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 1);
+    std::vector<uint8_t> max = pattern(defaultPacketSize - 2);
+    std::vector<uint8_t> tooLarge = pattern(defaultPacketSize - 1);
     f.run([&]() {
         BOOST_TEST(nc_datagram_send(&f.dc_, 1, tooLarge.data(), tooLarge.size()) == NABTO_EC_INVALID_ARGUMENT);
         // With a 2 byte port the largest payload is one byte smaller.
@@ -332,7 +354,7 @@ BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
         BOOST_TEST(nc_datagram_send(&f.dc_, 1, max.data(), max.size()) == NABTO_EC_OK);
     });
     BOOST_REQUIRE(f.sent_.size() == 1u);
-    BOOST_TEST(f.sent_[0].size() == (size_t)NC_DATAGRAM_DEFAULT_PACKET_SIZE);
+    BOOST_TEST(f.sent_[0].size() == defaultPacketSize);
     BOOST_TEST(std::vector<uint8_t>(f.sent_[0].begin() + 2, f.sent_[0].end()) == max);
 }
 
@@ -504,15 +526,18 @@ BOOST_AUTO_TEST_CASE(send_after_deinit_fails)
 #ifndef NABTO_DEVICE_DTLS_CLIENT_ONLY
 BOOST_AUTO_TEST_CASE(packet_size_fits_a_dtls_record)
 {
-    // The largest datagram packet, the communication buffer minus
-    // NC_DATAGRAM_BUFFER_OVERHEAD, is accepted by the DTLS modules in both
-    // directions and delivered unmodified.
-    const size_t capacity = NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD;
+    // The largest datagram packet of the build, the packet of an
+    // unfragmented udp tunnel payload of the largest fragment threshold with
+    // an 8 byte port, is accepted by the DTLS modules in both directions and
+    // delivered unmodified. Udp tunnels are the only user which raises the
+    // packet size, so no larger packet is sent.
+    const size_t largest = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD;
+    BOOST_TEST(largest <= capacity);
     auto tp = nabto::test::TestPlatform::create();
     nabto::test::DtlsPair pair(*tp);
     pair.connect();
-    std::vector<uint8_t> full = packet(1, pattern(capacity - 2));
-    BOOST_REQUIRE(full.size() == capacity);
+    std::vector<uint8_t> full = packet(UINT64_C(1) << 30, pattern(largest - 9));
+    BOOST_REQUIRE(full.size() == largest);
     BOOST_TEST(pair.serverSendBytes(full) == NABTO_EC_OK);
     BOOST_TEST(pair.clientReceivedBytes_ == full);
     BOOST_TEST(pair.clientSendBytes(full) == NABTO_EC_OK);

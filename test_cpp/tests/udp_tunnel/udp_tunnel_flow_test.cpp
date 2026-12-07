@@ -45,6 +45,13 @@ nabto::test::TestOwner flowTestOwner;
 
 const std::chrono::milliseconds waitTimeout(5000);
 
+boost::test_tools::assertion_result defaultThresholdFits(boost::unit_test::test_unit_id)
+{
+    boost::test_tools::assertion_result r(NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD >= NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD);
+    r.message() << "the communication buffer of this build cannot carry the default fragment threshold";
+    return r;
+}
+
 /**
  * Reads like Winsock: a datagram larger than the buffer fails the read with
  * WSAEMSGSIZE, which the libevent module reports as a socket error. The
@@ -490,7 +497,7 @@ BOOST_AUTO_TEST_CASE(flows_get_dynamic_datagram_ports_from_64)
     BOOST_TEST(FlowFixture::datagramPort(r2) == 65u);
 }
 
-BOOST_AUTO_TEST_CASE(flow_sends_a_reply_of_1024_bytes_in_one_datagram)
+BOOST_AUTO_TEST_CASE(flow_sends_a_reply_of_1024_bytes_in_one_datagram, *boost::unit_test::precondition(defaultThresholdFits))
 {
     // The default fragment threshold is 1024 bytes, also on the 2 byte port
     // of the flow.
