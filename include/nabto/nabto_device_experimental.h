@@ -212,6 +212,28 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
  *************************/
 
 /**
+ * @intro UDP Tunnelling
+ *
+ * The UDP Tunnelling API makes UDP services on the device's network available to clients through a
+ * Nabto connection. The device application adds the services, each a host and a UDP port. A client
+ * opens a tunnel to a service by its id and gets a local UDP port, and an existing UDP client
+ * application talks to the service by sending to that port. Neither the client application nor the
+ * service has to know about Nabto. See the [UDP tunnel
+ * guide](/docs/developer/guides/udp-tunnels/intro.html) for an introduction.
+ *
+ * UDP tunnels are unreliable like UDP itself: Packets can be lost and reordered. A packet which is
+ * delivered is delivered exactly as it was sent. Use the [TCP tunnel
+ * feature](/docs/developer/api-reference/embedded-device-sdk/tcp_tunnelling/Introduction.html) for
+ * TCP services.
+ *
+ * The device decides who can use a service through the authorization API, with the actions
+ * UdpTunnel:ListServices, UdpTunnel:GetService and UdpTunnel:Connect.
+ *
+ * The UDP Tunnelling API is experimental, it is declared in nabto_device_experimental.h and can
+ * change in future releases without notice.
+ */
+
+/**
  * Add a udp tunnel service to the device. A client opens flows to the
  * service, each flow tunnels the udp packets of one udp source on the client
  * side to host:port in datagrams on the connection.
@@ -250,7 +272,12 @@ nabto_device_remove_udp_tunnel_service(NabtoDevice* device, const char* serviceI
  * Add a key-value pair to the metadata of a udp tunnel service. An existing
  * value for the key is overwritten.
  *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service.
+ * @param key [in]        The key of the pair.
+ * @param value [in]      The value of the pair.
  * @retval NABTO_DEVICE_EC_OK if the key-value pair was added.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if key or value is NULL.
  * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
  * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the pair could not be stored.
  */
@@ -260,7 +287,11 @@ nabto_device_add_udp_tunnel_service_metadata(NabtoDevice* device, const char* se
 /**
  * Remove a key-value pair from the metadata of a udp tunnel service.
  *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service.
+ * @param key [in]        The key of the pair.
  * @retval NABTO_DEVICE_EC_OK if the pair was removed or did not exist.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if key is NULL.
  * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
  */
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
@@ -276,6 +307,7 @@ nabto_device_remove_udp_tunnel_service_metadata(NabtoDevice* device, const char*
  * @param serviceType [in]  The type of services to limit.
  * @param limit [in]        The largest number of flows to services of the type.
  * @retval NABTO_DEVICE_EC_OK if the limit is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if serviceType is NULL.
  * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the limit could not be stored.
  */
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
