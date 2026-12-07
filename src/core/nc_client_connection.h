@@ -12,6 +12,8 @@
 
 #include <nn/llist.h>
 
+#include <stdbool.h>
+
 #define NC_CLIENT_CONNECTION_MAX_CHANNELS 16
 
 struct nc_stream_manager_context;
@@ -44,6 +46,11 @@ struct nc_client_connection {
     struct nc_connection_id id;
     struct nc_connection_channel currentChannel;
     struct nc_connection_channel alternativeChannel;
+    // The channel, endpoint and socket of the packet DTLS is handling. They
+    // are only used for currentChannel or alternativeChannel once DTLS has
+    // authenticated the packet, see nc_client_connection_handle_data.
+    struct nc_connection_channel receivedChannel;
+    bool hasReceivedChannel;
     uint64_t currentMaxSequence;
     struct nc_device_context* device;
     struct nc_connection* parent;

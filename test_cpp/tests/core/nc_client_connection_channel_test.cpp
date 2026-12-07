@@ -72,10 +72,34 @@ class ChannelTestDevice {
         }
         nabto_device_future_free(future_);
         nabto_device_listener_free(listener_);
+        if (coapListener_ != NULL) {
+            nabto_device_future_free(coapFuture_);
+            nabto_device_listener_free(coapListener_);
+        }
         nabto_device_free(device_);
     }
 
     uint16_t port() const { return port_; }
+
+    /**
+     * Listen for CoAP GET requests on /<path>. They are answered by the
+     * test, which can then hold a response back.
+     */
+    void listenCoap(const char* path)
+    {
+        const char* segments[] = {path, NULL};
+        coapListener_ = nabto_device_listener_new(device_);
+        coapFuture_ = nabto_device_future_new(device_);
+        BOOST_REQUIRE(nabto_device_coap_init_listener(device_, coapListener_, NABTO_DEVICE_COAP_GET, segments) == NABTO_DEVICE_EC_OK);
+    }
+
+    NabtoDeviceCoapRequest* waitCoapRequest()
+    {
+        NabtoDeviceCoapRequest* request = NULL;
+        nabto_device_listener_new_coap_request(coapListener_, coapFuture_, &request);
+        BOOST_REQUIRE(nabto_device_future_timed_wait(coapFuture_, 10000) == NABTO_DEVICE_EC_OK);
+        return request;
+    }
 
     // The connection events which have happened since the last call.
     std::vector<NabtoDeviceConnectionEvent> takeEvents()
@@ -105,6 +129,8 @@ class ChannelTestDevice {
     NabtoDeviceConnectionRef ref_ = 0;
     NabtoDeviceConnectionEvent event_ = 0;
     std::vector<NabtoDeviceConnectionEvent> events_;
+    NabtoDeviceListener* coapListener_ = NULL;
+    NabtoDeviceFuture* coapFuture_ = NULL;
 };
 
 /**
@@ -168,6 +194,17 @@ class ChannelTestClient {
     Received request(uint8_t channelId, std::vector<uint8_t> data)
     {
         size_t before = receivedCount();
+        send(channelId, std::move(data));
+        Received r;
+        BOOST_REQUIRE(waitForReceived(before, r));
+        return r;
+    }
+
+    /**
+     * Send data on a channel and wait until DTLS has sent it.
+     */
+    void send(uint8_t channelId, std::vector<uint8_t> data)
+    {
         channelId_ = channelId;
         payload_ = std::move(data);
         sendCtx_.buffer = payload_.data();
@@ -181,17 +218,71 @@ class ChannelTestClient {
             BOOST_REQUIRE(pl_->dtlsC.async_send_data(cli_, &sendCtx_) == NABTO_EC_OK);
         });
         BOOST_REQUIRE(pumpUntil([this]() { return sent_; }));
-        BOOST_REQUIRE(pumpUntil([this, before]() { return received_.size() > before; }));
-        std::lock_guard<std::mutex> lock(mutex_);
-        return received_[before];
     }
 
- private:
+    /**
+     * Wait for application packet number index from the device, counted
+     * from 0.
+     */
+    bool waitForReceived(size_t index, Received& r)
+    {
+        if (!pumpUntil([this, index]() { return received_.size() > index; })) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        r = received_[index];
+        return true;
+    }
+
+    /**
+     * Wait for an application packet from the device, from packet number
+     * index on, for which match returns true.
+     */
+    bool waitForMatch(size_t index, std::function<bool(const Received&)> match, Received& r)
+    {
+        size_t found = 0;
+        bool ok = pumpUntil([&]() {
+            for (size_t i = index; i < received_.size(); i++) {
+                if (match(received_[i])) {
+                    found = i;
+                    return true;
+                }
+            }
+            return false;
+        });
+        if (!ok) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        r = received_[found];
+        return true;
+    }
+
     size_t receivedCount()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return received_.size();
     }
+
+    /**
+     * Continue from a new socket and hence a new source port, as after a
+     * NAT rebinding.
+     */
+    void moveToNewSocket()
+    {
+        socket_.close();
+        socket_.open(boost::asio::ip::udp::v4());
+    }
+
+    // The connection id header of a datagram on a channel.
+    std::vector<uint8_t> connectionIdHeader(uint8_t channelId) const
+    {
+        std::vector<uint8_t> h(connectionId_, connectionId_ + 15);
+        h.push_back(channelId);
+        return h;
+    }
+
+ private:
 
     /**
      * Move datagrams between the socket and the DTLS client until done
@@ -201,14 +292,7 @@ class ChannelTestClient {
     {
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (std::chrono::steady_clock::now() < deadline) {
-            std::vector<std::vector<uint8_t> > outgoing;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                outgoing.swap(outgoing_);
-            }
-            for (auto& d : outgoing) {
-                socket_.send_to(boost::asio::buffer(d), deviceEp_);
-            }
+            sendOutgoing();
             while (socket_.available() > 0) {
                 std::vector<uint8_t> d(1500);
                 boost::asio::ip::udp::endpoint from;
@@ -222,15 +306,32 @@ class ChannelTestClient {
                     pl_->dtlsC.handle_packet(cli_, channelId, record.data(), (uint16_t)record.size());
                 });
             }
+            bool isDone = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (done()) {
-                    return true;
-                }
+                isDone = done();
+            }
+            if (isDone) {
+                // The DTLS client can have queued a datagram since they were
+                // sent above, e.g. the one which made done return true.
+                sendOutgoing();
+                return true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         return false;
+    }
+
+    void sendOutgoing()
+    {
+        std::vector<std::vector<uint8_t> > outgoing;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            outgoing.swap(outgoing_);
+        }
+        for (auto& d : outgoing) {
+            socket_.send_to(boost::asio::buffer(d), deviceEp_);
+        }
     }
 
     void runOnEventThread(std::function<void()> fn)
@@ -310,11 +411,29 @@ class ChannelTestClient {
     bool sent_ = false;
 };
 
-// A confirmable CoAP GET of an unknown path, the device answers it with an
-// acknowledgement carrying the same message id.
-std::vector<uint8_t> coapGet(uint16_t messageId)
+// A confirmable CoAP GET of a path of four characters. The device answers
+// /test, which is unknown, with an acknowledgement carrying the same message
+// id.
+std::vector<uint8_t> coapGet(uint16_t messageId, const char* path = "test")
 {
-    return {0x41, 0x01, (uint8_t)(messageId >> 8), (uint8_t)messageId, 0xAA, 0xB4, 't', 'e', 's', 't'};
+    std::vector<uint8_t> d = {0x41, 0x01, (uint8_t)(messageId >> 8), (uint8_t)messageId, 0xAA, 0xB4};
+    d.insert(d.end(), path, path + 4);
+    return d;
+}
+
+/**
+ * A packet from someone who knows the connection id but not the DTLS keys:
+ * the connection id header followed by a DTLS application data record
+ * which does not authenticate.
+ */
+std::vector<uint8_t> forgedPacket(const ChannelTestClient& client, uint8_t channelId)
+{
+    std::vector<uint8_t> d = client.connectionIdHeader(channelId);
+    // content type, version, epoch 1, sequence number, length 32.
+    std::vector<uint8_t> header = {0x17, 0xfe, 0xfd, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x20};
+    d.insert(d.end(), header.begin(), header.end());
+    d.resize(d.size() + 32, 0x5a);
+    return d;
 }
 
 std::vector<uint8_t> keepAliveRequest()
@@ -328,6 +447,18 @@ bool isCoapResponse(const ChannelTestClient::Received& r, uint16_t messageId)
 {
     return r.data.size() >= 4 && r.data[0] >= AT_COAP_START && r.data[0] <= AT_COAP_END &&
            r.data[2] == (uint8_t)(messageId >> 8) && r.data[3] == (uint8_t)messageId;
+}
+
+bool isKeepAliveResponse(const ChannelTestClient::Received& r)
+{
+    return r.data.size() >= 2 && r.data[0] == AT_KEEP_ALIVE && r.data[1] == CT_KEEP_ALIVE_RESPONSE;
+}
+
+// A 2.05 Content response with the one byte token of coapGet.
+bool isCoapContentResponse(const ChannelTestClient::Received& r)
+{
+    return r.data.size() >= 5 && r.data[0] >= AT_COAP_START && r.data[0] <= AT_COAP_END &&
+           (r.data[0] & 0x0f) == 1 && r.data[1] == 0x45 && r.data[4] == 0xAA;
 }
 
 size_t count(const std::vector<NabtoDeviceConnectionEvent>& events, NabtoDeviceConnectionEvent event)
@@ -392,6 +523,72 @@ BOOST_AUTO_TEST_CASE(keep_alive_on_another_channel_does_not_move_the_device, *bo
     BOOST_TEST(r.channelId == 1);
     auto events = device.takeEvents();
     BOOST_TEST(nabto::test::count(events, NABTO_DEVICE_CONNECTION_EVENT_CHANNEL_CHANGED) == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(unauthenticated_packet_does_not_move_the_channel, *boost::unit_test::timeout(60))
+{
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::ChannelTestDevice device;
+    device.listenCoap("hold");
+    nabto::test::ChannelTestClient client(*tp, device.port());
+
+    client.connect(1);
+
+    // A request the device answers later.
+    size_t before = client.receivedCount();
+    client.send(1, nabto::test::coapGet(1, "hold"));
+    NabtoDeviceCoapRequest* request = device.waitCoapRequest();
+
+    // Someone who has seen the connection id sends a packet with it on the
+    // current channel from another endpoint.
+    boost::asio::io_context io;
+    boost::asio::ip::udp::socket attacker(io);
+    attacker.open(boost::asio::ip::udp::v4());
+    boost::asio::ip::udp::endpoint deviceEp(boost::asio::ip::make_address("127.0.0.1"), device.port());
+    attacker.send_to(boost::asio::buffer(nabto::test::forgedPacket(client, 1)), deviceEp);
+
+    // The device handles the datagrams on its socket in order, so the
+    // forged packet has been handled when this keep alive is answered.
+    nabto::test::ChannelTestClient::Received r;
+    client.send(2, nabto::test::keepAliveRequest());
+    BOOST_REQUIRE(client.waitForMatch(before, &nabto::test::isKeepAliveResponse, r));
+    BOOST_TEST(r.channelId == 2);
+
+    // The response must go to the client, not to the sender of the forged
+    // packet.
+    nabto_device_coap_response_set_code(request, 205);
+    BOOST_TEST(nabto_device_coap_response_ready(request) == NABTO_DEVICE_EC_OK);
+    nabto_device_coap_request_free(request);
+
+    // The device has acknowledged the request, so the response is a
+    // separate one with the token of the request.
+    BOOST_REQUIRE(client.waitForMatch(before, &nabto::test::isCoapContentResponse, r));
+    BOOST_TEST(r.channelId == 1);
+    BOOST_TEST(attacker.available() == 0u);
+
+    auto events = device.takeEvents();
+    BOOST_TEST(nabto::test::count(events, NABTO_DEVICE_CONNECTION_EVENT_CLOSED) == 0u);
+    BOOST_TEST(nabto::test::count(events, NABTO_DEVICE_CONNECTION_EVENT_CHANNEL_CHANGED) == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(device_follows_the_client_to_a_new_endpoint_on_the_channel, *boost::unit_test::timeout(60))
+{
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::ChannelTestDevice device;
+    nabto::test::ChannelTestClient client(*tp, device.port());
+
+    client.connect(1);
+    auto r = client.request(1, nabto::test::coapGet(1));
+    BOOST_TEST(nabto::test::isCoapResponse(r, 1));
+
+    // The client's NAT gives it a new port. The device answers on it once
+    // a packet from it is authenticated.
+    client.moveToNewSocket();
+    r = client.request(1, nabto::test::coapGet(2));
+    BOOST_TEST(nabto::test::isCoapResponse(r, 2));
+    BOOST_TEST(r.channelId == 1);
+    r = client.request(1, nabto::test::keepAliveRequest());
+    BOOST_TEST(nabto::test::isKeepAliveResponse(r));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
