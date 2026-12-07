@@ -978,8 +978,23 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_setting_without_a_buffer_changes_nothing
     struct np_communication_buffer* (*realAllocate)(void) = f.platform()->buf.allocate;
     f.platform()->buf.allocate = &noBuffer;
     BOOST_TEST(f.setFragmentThreshold(500) == NABTO_EC_OUT_OF_MEMORY);
+    // A value no platform accepts is an invalid argument, whether or not a
+    // buffer can be allocated.
+    BOOST_TEST(f.setFragmentThreshold(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT + 1) == NABTO_EC_INVALID_ARGUMENT);
     BOOST_TEST(f.tunnels()->fragmentThreshold == (size_t)NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD);
     f.platform()->buf.allocate = realAllocate;
+}
+
+BOOST_AUTO_TEST_CASE(api_fragment_threshold_after_stop_is_invalid_state)
+{
+    // nabto_device_stop tears the udp tunnels down, a later call must not
+    // touch the platform through them.
+    NabtoDevice* device = nabto_device_new();
+    BOOST_REQUIRE(device != NULL);
+    nabto_device_stop(device);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 500) == NABTO_DEVICE_EC_INVALID_STATE);
+    BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1024u);
+    nabto_device_free(device);
 }
 
 BOOST_AUTO_TEST_CASE(flow_uses_the_fragment_threshold_set_before_it_was_created)

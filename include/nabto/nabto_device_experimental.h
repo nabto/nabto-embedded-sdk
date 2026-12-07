@@ -393,6 +393,7 @@ nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDat
  * @retval NABTO_DEVICE_EC_OK if the threshold is set.
  * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if bytes is out of range, the
  *         threshold is not changed.
+ * @retval NABTO_DEVICE_EC_INVALID_STATE if the device has been stopped.
  * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if no communication buffer could be
  *         allocated to read its size, the threshold is not changed.
  */

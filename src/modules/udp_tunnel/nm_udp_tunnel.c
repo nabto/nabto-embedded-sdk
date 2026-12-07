@@ -99,8 +99,14 @@ size_t nm_udp_tunnel_max_fragment_threshold(size_t bufferSize)
 
 np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunnels, size_t fragmentThreshold)
 {
-    if (fragmentThreshold < 1) {
+    // No platform accepts more than the limit, so that is not a question for
+    // the platform.
+    if (fragmentThreshold < 1 || fragmentThreshold > NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT) {
         return NABTO_EC_INVALID_ARGUMENT;
+    }
+    if (tunnels->device == NULL) {
+        // The device has been stopped, nm_udp_tunnels_deinit has run.
+        return NABTO_EC_INVALID_STATE;
     }
     // The capacity of a connection is what the buffers of the platform hold,
     // which only a buffer can tell, as in the datagram layer.
