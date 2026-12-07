@@ -64,6 +64,7 @@ jobs:
         run: |
           mkdir -p ${{ github.workspace }}/artifacts/bin
           mv ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/tcp_tunnel_device ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{matrix.friendly_name}}
+          mv ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/udp_tunnel_device ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{matrix.friendly_name}}
           mv ${{ github.workspace }}/build/${{matrix.workflow}}/install/bin/thermostat_device ${{ github.workspace }}/artifacts/bin/thermostat_device_${{matrix.friendly_name}}
 
       - if: matrix.os == 'windows-2022'
@@ -74,6 +75,10 @@ jobs:
           mv ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/tcp_tunnel_device.exe ${{ github.workspace }}/release-tunnel/tcp_tunnel_device_windows.exe
           cp ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/*.dll ${{ github.workspace }}/release-tunnel/
           Compress-Archive -Path ${{ github.workspace }}/release-tunnel/* -Destination ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_windows.zip
+          mkdir -p ${{ github.workspace }}/release-udp-tunnel
+          mv ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/udp_tunnel_device.exe ${{ github.workspace }}/release-udp-tunnel/udp_tunnel_device_windows.exe
+          cp ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/*.dll ${{ github.workspace }}/release-udp-tunnel/
+          Compress-Archive -Path ${{ github.workspace }}/release-udp-tunnel/* -Destination ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_windows.zip
           mkdir -p ${{ github.workspace }}/release-thermostat
           mv ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/thermostat_device.exe ${{ github.workspace }}/release-thermostat/thermostat_device_${{matrix.friendly_name}}.exe
           cp ${{ github.workspace }}/build/${{ matrix.workflow }}/install/bin/*.dll ${{ github.workspace }}/release-thermostat/
@@ -87,6 +92,7 @@ jobs:
 
           path: |
             ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{matrix.friendly_name}}${{ matrix.exe_postfix }}
+            ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{matrix.friendly_name}}${{ matrix.exe_postfix }}
             ${{ github.workspace }}/artifacts/bin/thermostat_device_${{matrix.friendly_name}}${{ matrix.exe_postfix }}
           if-no-files-found: error
           overwrite: true
@@ -141,8 +147,10 @@ jobs:
       run: |
         mkdir -p ${{ github.workspace }}/artifacts/bin
         mv ${{ github.workspace }}/build/${{ matrix.target }}/install/bin/tcp_tunnel_device ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{ matrix.target }}
+        mv ${{ github.workspace }}/build/${{ matrix.target }}/install/bin/udp_tunnel_device ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{ matrix.target }}
         mv ${{ github.workspace }}/build/${{ matrix.target }}/install/bin/thermostat_device ${{ github.workspace }}/artifacts/bin/thermostat_device_${{ matrix.target }}
         mv ${{ github.workspace }}/build/${{ matrix.target }}/install/sbom/tcp_tunnel_device.cdx.json ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{ matrix.target }}.cdx.json
+        mv ${{ github.workspace }}/build/${{ matrix.target }}/install/sbom/udp_tunnel_device.cdx.json ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{ matrix.target }}.cdx.json
         mv ${{ github.workspace }}/build/${{ matrix.target }}/install/sbom/thermostat_device.cdx.json ${{ github.workspace }}/artifacts/bin/thermostat_device_${{ matrix.target }}.cdx.json
 
     - name: Upload artifacts
@@ -152,8 +160,10 @@ jobs:
         name: ${{ matrix.target }}
         path: |
           ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{ matrix.target }}
+          ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{ matrix.target }}
           ${{ github.workspace }}/artifacts/bin/thermostat_device_${{ matrix.target }}
           ${{ github.workspace }}/artifacts/bin/tcp_tunnel_device_${{ matrix.target }}.cdx.json
+          ${{ github.workspace }}/artifacts/bin/udp_tunnel_device_${{ matrix.target }}.cdx.json
           ${{ github.workspace }}/artifacts/bin/thermostat_device_${{ matrix.target }}.cdx.json
         if-no-files-found: error
         overwrite: true
@@ -164,7 +174,7 @@ jobs:
     strategy:
       matrix:
         friendly_name: [linux_x86_64, linux_armv6_eabihf, linux_armv7_eabihf, linux_aarch64, windows, macos]
-        binary: [tcp_tunnel_device, thermostat_device]
+        binary: [tcp_tunnel_device, udp_tunnel_device, thermostat_device]
         include:
           - file_suffix: .zip
             friendly_name: windows
