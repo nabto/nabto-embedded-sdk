@@ -13,6 +13,10 @@
 
 #include <nn/llist.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NC_CLIENT_CONNECTION_MAX_CHANNELS 16
 
 struct nc_stream_manager_context;
@@ -77,6 +81,14 @@ np_error_code nc_client_connection_init(struct np_platform* pl, struct nc_client
 np_error_code nc_client_connection_start(struct nc_client_connection* conn, uint8_t* buffer, size_t bufferSize);
 
 /**
+ * Handle a record of application type AT_EXPERIMENTAL, the buffer starts
+ * with the application type. The 16 bit big endian experimental type after
+ * it decides which feature gets the rest. A record which is too short or of
+ * an unknown experimental type, 0x0000 included, is dropped silently.
+ */
+void nc_client_connection_handle_experimental(struct nc_client_connection* conn, const uint8_t* buffer, uint16_t bufferSize);
+
+/**
  * Handles packets coming from nc_client_connection_dispatch when a
  * connection ID is known.
  *
@@ -132,5 +144,9 @@ void nc_client_connection_event_listener_notify(struct nc_client_connection* con
 np_error_code nc_client_connection_async_send_data(
     struct nc_client_connection* conn,
     struct np_dtls_send_context* sendCtx);
+
+#ifdef __cplusplus
+} // extern c
+#endif
 
 #endif //_NC_CLIENT_CONNECTION_H_

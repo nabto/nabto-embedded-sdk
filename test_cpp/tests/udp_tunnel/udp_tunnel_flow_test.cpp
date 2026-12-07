@@ -242,6 +242,7 @@ class FlowFixture {
             }
         }
         BOOST_TEST(live == liveBaseline_);
+        BOOST_TEST(withoutPrefix_ == 0u, "datagrams sent without the experimental datagram prefix");
         for (auto request : requests_) {
             nn_string_map_deinit(&request->virRequest->parameters);
             np_free(request->virRequest->respPayload);
@@ -319,15 +320,17 @@ class FlowFixture {
      */
     void fromClient(uint64_t port, const std::vector<uint8_t>& payload)
     {
-        std::vector<uint8_t> packet(1 + 8 + 1 + payload.size());
-        packet[0] = AT_DATAGRAM;
-        uint8_t* end = var_uint_write_forward(packet.data() + 1, port);
+        std::vector<uint8_t> packet(3 + 8 + 1 + payload.size());
+        packet[0] = 0x06;
+        packet[1] = 0x00;
+        packet[2] = 0x01;
+        uint8_t* end = var_uint_write_forward(packet.data() + 3, port);
         BOOST_REQUIRE(end != NULL);
         size_t header = end - packet.data();
         packet[header] = 0x00;
         std::copy(payload.begin(), payload.end(), packet.begin() + header + 1);
         packet.resize(header + 1 + payload.size());
-        run([&]() { nc_datagram_handle_packet(&clientConnection_->datagrams, packet.data(), packet.size()); });
+        run([&]() { nc_client_connection_handle_experimental(clientConnection_, packet.data(), (uint16_t)packet.size()); });
     }
 
     /**
@@ -428,14 +431,23 @@ class FlowFixture {
         size_t n = sendCtx->bufferSize;
         uint64_t port = 0;
         uint8_t portLength = 0;
-        if (n > 1 && var_uint_read(p + 1, (uint16_t)(n - 1), &port, &portLength) && n > 1u + portLength) {
+        // Every datagram starts with application type 0x06 and experimental
+        // type 0x0001, a packet without them is never delivered. Counted
+        // here and checked by the destructor, as Boost.Test assertions are
+        // not made from the event thread.
+        bool prefix = n > 3 && p[0] == 0x06 && p[1] == 0x00 && p[2] == 0x01;
+        if (!prefix) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->withoutPrefix_++;
+        }
+        if (prefix && var_uint_read(p + 3, (uint16_t)(n - 3), &port, &portLength) && n > 3u + portLength) {
             // The client side of the tunnel.
             {
                 std::lock_guard<std::mutex> lock(self->mutex_);
-                self->datagramsToClient_.emplace_back(p + 1 + portLength, p + n);
+                self->datagramsToClient_.emplace_back(p + 3 + portLength, p + n);
             }
             uint32_t now = np_timestamp_now_ms(&self->pl_->timestamp);
-            nm_udp_tunnel_reassembler_handle(&self->clientReassembler_, p + 1 + portLength, n - 1 - portLength, now, &FlowFixture::deliveredToClient, self);
+            nm_udp_tunnel_reassembler_handle(&self->clientReassembler_, p + 3 + portLength, n - 3 - portLength, now, &FlowFixture::deliveredToClient, self);
         }
         np_completion_event_arm(&sendCtx->ev);
         np_completion_event_resolve(&sendCtx->ev, NABTO_EC_OK);
@@ -458,6 +470,7 @@ class FlowFixture {
     std::condition_variable sentCondition_;
     std::vector<std::vector<uint8_t> > toClient_;
     std::vector<std::vector<uint8_t> > datagramsToClient_;
+    size_t withoutPrefix_ = 0;
     struct nm_udp_tunnel_reassembler clientReassembler_;
 };
 
@@ -888,13 +901,13 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_validated)
     // With the default communication buffer the largest threshold fills the
     // buffer minus the datagram overhead with an 8 byte port.
 #if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD == 1425);
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD == 1423);
 #endif
     // In every build it fits in the buffer and is never above the limit,
     // which keeps it below what a client receives and a dtls record holds.
-    BOOST_TEST(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT == 1425);
+    BOOST_TEST(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT == 1423);
     BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD <= NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT);
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 10 <= NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 12 <= NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
     struct nm_udp_tunnels tunnels;
     memset(&tunnels, 0, sizeof(tunnels));
     tunnels.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
@@ -950,6 +963,11 @@ BOOST_AUTO_TEST_CASE(api_fragment_threshold_is_validated)
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) == NABTO_DEVICE_EC_OK);
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1) == NABTO_DEVICE_EC_OK);
     BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1u);
+#if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
+    // The values of the documentation with the default buffer.
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1424) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1423) == NABTO_DEVICE_EC_OK);
+#endif
     nabto_device_free(device);
 }
 

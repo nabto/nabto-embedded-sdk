@@ -152,7 +152,7 @@ static size_t packet_size(struct nc_datagram_connection* dc)
 size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port)
 {
     size_t size = packet_size(dc);
-    size_t header = 1 + port_length(port);
+    size_t header = NC_DATAGRAM_PREFIX_LENGTH + port_length(port);
     return size > header ? size - header : 0;
 }
 
@@ -183,7 +183,7 @@ np_error_code nc_datagram_send(struct nc_datagram_connection* dc, uint64_t port,
         return NABTO_EC_FAILED_TO_SEND_PACKET;
     }
 
-    size_t packetLength = 1 + port_length(port) + payloadLength;
+    size_t packetLength = NC_DATAGRAM_PREFIX_LENGTH + port_length(port) + payloadLength;
     struct nc_datagram_send* send = NULL;
     np_error_code ec = get_send(dc, packetLength, &send);
     if (ec != NABTO_EC_OK) {
@@ -191,8 +191,9 @@ np_error_code nc_datagram_send(struct nc_datagram_connection* dc, uint64_t port,
     }
 
     uint8_t* ptr = send->buffer;
-    *ptr = AT_DATAGRAM;
-    ptr++;
+    *ptr++ = AT_EXPERIMENTAL;
+    *ptr++ = (uint8_t)(ET_DATAGRAM >> 8);
+    *ptr++ = (uint8_t)(ET_DATAGRAM & 0xFF);
     ptr = var_uint_write_forward(ptr, port);
     if (payloadLength > 0) {
         memcpy(ptr, payload, payloadLength);
@@ -281,11 +282,11 @@ void nc_datagram_handle_packet(struct nc_datagram_connection* dc, const uint8_t*
     uint64_t port = 0;
     uint8_t portLength = 0;
     // var_uint_read does not modify the buffer.
-    if (!var_uint_read((uint8_t*)buffer + 1, (uint16_t)(bufferSize - 1), &port, &portLength)) {
+    if (!var_uint_read((uint8_t*)buffer, (uint16_t)bufferSize, &port, &portLength)) {
         return;
     }
-    const uint8_t* payload = buffer + 1 + portLength;
-    size_t payloadLength = bufferSize - 1 - portLength;
+    const uint8_t* payload = buffer + portLength;
+    size_t payloadLength = bufferSize - portLength;
 
     struct nc_datagram_listener* listener = NULL;
     NN_LLIST_FOREACH(listener, &dc->listeners)

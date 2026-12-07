@@ -108,17 +108,22 @@ class SendFixture {
     }
 
     /**
-     * The tunnel payloads, after the application type and the port, of the
-     * datagrams sent so far.
+     * The tunnel payloads of the datagrams sent so far, after the
+     * application type 0x06, the experimental type 0x0001 and the port, which
+     * every datagram has to start with.
      */
     std::vector<std::vector<uint8_t> > tunnelPayloads()
     {
         std::vector<std::vector<uint8_t> > out;
         for (auto& p : sent_) {
+            BOOST_REQUIRE(p.size() >= 4u);
+            BOOST_REQUIRE(p[0] == 0x06);
+            BOOST_REQUIRE(p[1] == 0x00);
+            BOOST_REQUIRE(p[2] == 0x01);
             uint64_t port = 0;
             uint8_t portLength = 0;
-            BOOST_REQUIRE(var_uint_read(p.data() + 1, (uint16_t)(p.size() - 1), &port, &portLength));
-            out.emplace_back(p.begin() + 1 + portLength, p.end());
+            BOOST_REQUIRE(var_uint_read(p.data() + 3, (uint16_t)(p.size() - 3), &port, &portLength));
+            out.emplace_back(p.begin() + 3 + portLength, p.end());
         }
         return out;
     }
@@ -153,11 +158,8 @@ class SendFixture {
         std::vector<std::vector<uint8_t> > out;
         struct nm_udp_tunnel_reassembler r;
         nm_udp_tunnel_reassembler_init(&r, maxDatagramSize);
-        for (auto& p : sent_) {
-            uint64_t port = 0;
-            uint8_t portLength = 0;
-            BOOST_REQUIRE(var_uint_read(p.data() + 1, (uint16_t)(p.size() - 1), &port, &portLength));
-            nm_udp_tunnel_reassembler_handle(&r, p.data() + 1 + portLength, p.size() - 1 - portLength, 0, [](const uint8_t* d, size_t n, void* data) {
+        for (auto& p : tunnelPayloads()) {
+            nm_udp_tunnel_reassembler_handle(&r, p.data(), p.size(), 0, [](const uint8_t* d, size_t n, void* data) {
                 ((std::vector<std::vector<uint8_t> >*)data)->emplace_back(d, d + n);
             }, &out);
         }
@@ -180,13 +182,9 @@ class SendFixture {
     std::vector<uint64_t> fragmentIds()
     {
         std::vector<uint64_t> ids;
-        for (auto& p : sent_) {
-            // application type, port, then the tunnel payload
-            uint64_t port = 0;
-            uint8_t portLength = 0;
-            BOOST_REQUIRE(var_uint_read(p.data() + 1, (uint16_t)(p.size() - 1), &port, &portLength));
+        for (auto& p : tunnelPayloads()) {
             struct nm_udp_tunnel_packet packet;
-            BOOST_REQUIRE(nm_udp_tunnel_parse(p.data() + 1 + portLength, p.size() - 1 - portLength, &packet));
+            BOOST_REQUIRE(nm_udp_tunnel_parse(p.data(), p.size(), &packet));
             if (packet.fragmented) {
                 ids.push_back(packet.datagramId);
             }
@@ -223,8 +221,9 @@ BOOST_AUTO_TEST_CASE(send_unfragmented_does_not_use_a_datagram_id, *boost::unit_
     BOOST_TEST(f.send(1, &nextId, 2048, 1024) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(nextId == 0u);
     BOOST_REQUIRE(f.sent_.size() == 1u);
-    // Application type, 1 byte port, flags and the payload.
-    BOOST_TEST(f.sent_[0].size() == 1027u);
+    // Application type, experimental type, 1 byte port, flags and the
+    // payload.
+    BOOST_TEST(f.sent_[0].size() == 1029u);
 }
 
 BOOST_AUTO_TEST_CASE(default_fragment_threshold_is_1024_for_every_port_length, *boost::unit_test::precondition(defaultThresholdFits))
@@ -286,7 +285,9 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_1200)
 BOOST_AUTO_TEST_CASE(largest_fragment_threshold_with_an_8_byte_port)
 {
     // An unfragmented payload of the largest threshold with the largest port
-    // is the largest packet the sender makes.
+    // is the largest packet the sender makes: 1 byte application type, 2
+    // byte experimental type, 8 byte port, 1 byte flags and the payload.
+    BOOST_TEST(NM_UDP_TUNNEL_PACKET_OVERHEAD == 12);
     SendFixture f;
     f.threshold_ = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD;
     uint64_t nextId = 0;

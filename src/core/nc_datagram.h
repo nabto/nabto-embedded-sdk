@@ -16,10 +16,12 @@ extern "C" {
 
 /**
  * Datagrams are an unreliable message transport inside a client connection,
- * see datagrams.md in the protocol documentation. A datagram packet is one
- * DTLS record:
+ * see datagrams.md in the protocol documentation. Datagrams are the first
+ * experimental feature of the protocol. A datagram packet is one DTLS
+ * record:
  *
- *   uint8_t  applicationType (AT_DATAGRAM)
+ *   uint8_t  applicationType (AT_EXPERIMENTAL, 0x06)
+ *   uint16_t experimentalType (ET_DATAGRAM, 0x0001, big endian)
  *   varint62 datagramPort
  *   uint8_t  payload[]
  *
@@ -27,16 +29,22 @@ extern "C" {
  */
 
 /**
+ * The application type and the experimental type in front of the port of a
+ * datagram packet.
+ */
+#define NC_DATAGRAM_PREFIX_LENGTH 3
+
+/**
  * The packet size of a connection is the largest DTLS plaintext a datagram
- * packet may use, application type and port included. It is this value
+ * packet may use, the prefix and the port included. It is this value
  * unless a user of the connection raises it, see
  * nc_datagram_raise_packet_size, and it is never more than the capacity of
  * the connection: the communication buffer minus
  * NC_DATAGRAM_BUFFER_OVERHEAD. The default holds 1024 bytes of udp payload
  * in a udp tunnel datagram with the largest port: 1 byte application type,
- * 8 byte port and 1 byte tunnel flags.
+ * 2 byte experimental type, 8 byte port and 1 byte tunnel flags.
  */
-#define NC_DATAGRAM_DEFAULT_PACKET_SIZE 1034
+#define NC_DATAGRAM_DEFAULT_PACKET_SIZE 1036
 
 /**
  * What a datagram packet needs in a communication buffer besides its DTLS
@@ -158,7 +166,7 @@ void nc_datagram_listener_remove(struct nc_datagram_listener* listener);
 /**
  * The largest payload which can be sent to a port, maxDatagramPayload in the
  * protocol documentation: the packet size of the connection minus the
- * application type and the port. The packet size is the requested packet
+ * prefix and the port. The packet size is the requested packet
  * size or less if the communication buffer cannot hold that much plaintext.
  * It is 0 while no communication buffer can be allocated to learn its size.
  */
@@ -211,9 +219,10 @@ void nc_datagram_capacity_waiter_remove(struct nc_datagram_capacity_waiter* wait
 np_error_code nc_datagram_send(struct nc_datagram_connection* dc, uint64_t port, const uint8_t* payload, size_t payloadLength);
 
 /**
- * Handle a received datagram packet, the buffer starts with the application
- * type. Packets which cannot be parsed or are for a port without a listener
- * are dropped silently.
+ * Handle a received datagram packet. The connection layer has checked the
+ * application type and the experimental type, the buffer starts with the
+ * port after them. Packets which cannot be parsed or are for a port without
+ * a listener are dropped silently.
  */
 void nc_datagram_handle_packet(struct nc_datagram_connection* dc, const uint8_t* buffer, size_t bufferSize);
 

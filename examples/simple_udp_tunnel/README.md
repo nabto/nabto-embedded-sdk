@@ -166,7 +166,7 @@ Tuning, experimental:
 --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120).
 --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048).
 --fragment-threshold <bytes>  Largest udp payload new flows send in one packet,
-                        1 to 1425 bytes (default 1024).
+                        1 to 1423 bytes (default 1024).
 ```
 
 The MaxDatagramSize is the largest udp payload a flow carries in either
@@ -182,7 +182,7 @@ client in one packet, a larger payload is split into fragments which all
 have to arrive. It only concerns what the device sends, the client has its
 own. A lower value gives smaller packets on the network, a higher value
 fragments fewer payloads but only works if the network path between the
-device and the client carries the larger packets. The largest value, 1425
+device and the client carries the larger packets. The largest value, 1423
 bytes, is for the default communication buffer of 1500 bytes.
 
 Test options, used by the interop test of the client SDK and not needed

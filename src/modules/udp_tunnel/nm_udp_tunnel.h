@@ -52,10 +52,10 @@ struct nc_coap_server_request;
 
 /**
  * What a datagram packet holds besides the udp payload of an unfragmented
- * tunnel datagram: 1 byte application type, up to 8 bytes port and 1 byte
- * flags.
+ * tunnel datagram: 1 byte application type, 2 byte experimental type, up to
+ * 8 bytes port and 1 byte flags.
  */
-#define NM_UDP_TUNNEL_PACKET_OVERHEAD (1 + 8 + 1)
+#define NM_UDP_TUNNEL_PACKET_OVERHEAD (NC_DATAGRAM_PREFIX_LENGTH + 8 + 1)
 
 /**
  * No fragment threshold is larger than this, also in a build with a large
@@ -63,7 +63,7 @@ struct nc_coap_server_request;
  * content, a dtls record has its own limit and a larger packet does not fit
  * in a 1500 byte network packet either.
  */
-#define NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT 1425
+#define NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT 1423
 
 /**
  * The largest fragment threshold a connection can carry with any port in
@@ -72,7 +72,7 @@ struct nc_coap_server_request;
 #define NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD (NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD - NM_UDP_TUNNEL_PACKET_OVERHEAD)
 
 /**
- * The largest fragment threshold which can be set: 1425 bytes with the
+ * The largest fragment threshold which can be set: 1423 bytes with the
  * default communication buffer of 1500 bytes, less with a smaller buffer and
  * never more.
  */

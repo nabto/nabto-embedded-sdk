@@ -357,7 +357,7 @@ void print_help(const char* name)
     printf("  --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120)." NEWLINE);
     printf("  --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048)." NEWLINE);
     printf("  --fragment-threshold <bytes>  Largest udp payload new flows send in one packet," NEWLINE);
-    printf("                          1 to 1425 bytes (default 1024)." NEWLINE);
+    printf("                          1 to 1423 bytes (default 1024)." NEWLINE);
     printf("Test options, used by the interop test of the client SDK:" NEWLINE);
     printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
     printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);

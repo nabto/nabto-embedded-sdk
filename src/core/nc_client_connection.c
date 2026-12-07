@@ -227,10 +227,24 @@ void nc_client_connection_handle_data(uint8_t channelId, uint64_t sequence,
     } else if (applicationType == AT_KEEP_ALIVE) {
         //NABTO_LOG_TRACE(LOG, "Received KeepAlive packet");
         nc_client_connection_handle_keep_alive(conn, channelId, buffer, bufferSize);
-    } else if (applicationType == AT_DATAGRAM) {
-        nc_datagram_handle_packet(&conn->datagrams, buffer, bufferSize);
+    } else if (applicationType == AT_EXPERIMENTAL) {
+        nc_client_connection_handle_experimental(conn, buffer, bufferSize);
     } else {
         NABTO_LOG_ERROR(LOG, "unknown application data type: %u", applicationType);
+    }
+}
+
+void nc_client_connection_handle_experimental(struct nc_client_connection* conn, const uint8_t* buffer, uint16_t bufferSize)
+{
+    if (bufferSize < 3) {
+        NABTO_LOG_TRACE(LOG, "Dropped an experimental record without an experimental type");
+        return;
+    }
+    uint16_t experimentalType = (uint16_t)((buffer[1] << 8) | buffer[2]);
+    if (experimentalType == ET_DATAGRAM) {
+        nc_datagram_handle_packet(&conn->datagrams, buffer + 3, (size_t)bufferSize - 3);
+    } else {
+        NABTO_LOG_TRACE(LOG, "Dropped an experimental record of unknown type %u", experimentalType);
     }
 }
 

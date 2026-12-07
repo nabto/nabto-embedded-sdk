@@ -3,6 +3,7 @@
 
 #include <test_platform.hpp>
 
+#include <core/nc_client_connection.h>
 #include <core/nc_datagram.h>
 #include <core/nc_packet.h>
 #include <core/nc_protocol_defines.h>
@@ -64,12 +65,16 @@ void runOnEventThread(struct np_platform* pl, std::function<void()> fn)
 /**
  * A datagram connection with a fake DTLS sender. The sender keeps the send
  * contexts until the test completes them, like a DTLS connection which has
- * not sent its queue yet.
+ * not sent its queue yet. The datagram connection is the one of a client
+ * connection, which only gets received experimental records, so a test sees
+ * what the connection layer hands to the datagram layer.
  */
 class DatagramFixture {
  public:
     DatagramFixture()
-        : tp_(nabto::test::TestPlatform::create()), pl_(tp_->getPlatform())
+        : tp_(nabto::test::TestPlatform::create()), pl_(tp_->getPlatform()),
+          conn_(static_cast<struct nc_client_connection*>(calloc(1, sizeof(struct nc_client_connection)))),
+          dc_(conn_->datagrams)
     {
         run([this]() { nc_datagram_connection_init(&dc_, pl_, &DatagramFixture::sender, this, &testOwner.ref); });
     }
@@ -82,6 +87,7 @@ class DatagramFixture {
         });
         // Let the completion callbacks run.
         run([]() {});
+        free(conn_);
     }
 
     void run(std::function<void()> fn) { runOnEventThread(pl_, fn); }
@@ -113,33 +119,41 @@ class DatagramFixture {
     }
 
     /**
-     * Handle the packet from an allocation of exactly its size, as DTLS hands
-     * it over, so a read past the end is caught by ASan.
+     * Handle a record of application type AT_EXPERIMENTAL as the connection
+     * layer does, from an allocation of exactly its size, as DTLS hands it
+     * over, so a read past the end is caught by ASan.
      */
     void handle(const std::vector<uint8_t>& packet)
     {
-        uint8_t* buffer = (uint8_t*)malloc(packet.size() == 0 ? 1 : packet.size());
-        if (!packet.empty()) {
-            memcpy(buffer, packet.data(), packet.size());
-        }
-        run([&]() { nc_datagram_handle_packet(&dc_, buffer, packet.size()); });
+        BOOST_REQUIRE(!packet.empty());
+        BOOST_REQUIRE(packet[0] == AT_EXPERIMENTAL);
+        uint8_t* buffer = (uint8_t*)malloc(packet.size());
+        memcpy(buffer, packet.data(), packet.size());
+        run([&]() { nc_client_connection_handle_experimental(conn_, buffer, (uint16_t)packet.size()); });
         free(buffer);
     }
 
     std::unique_ptr<nabto::test::TestPlatform> tp_;
     struct np_platform* pl_;
-    struct nc_datagram_connection dc_;
+    struct nc_client_connection* conn_;
+    struct nc_datagram_connection& dc_;
     std::vector<std::vector<uint8_t> > sent_;
     std::vector<struct np_dtls_send_context*> pending_;
     std::vector<std::vector<uint8_t> > received_;
     bool refuse_ = false;
 };
 
+/**
+ * A datagram record: application type 0x06 (experimental), experimental type
+ * 0x0001 (datagram) big endian, varint62 port and payload.
+ */
 std::vector<uint8_t> packet(uint64_t port, const std::vector<uint8_t>& payload)
 {
-    std::vector<uint8_t> p(1 + 8 + payload.size());
-    p[0] = AT_DATAGRAM;
-    uint8_t* end = var_uint_write_forward(p.data() + 1, port);
+    std::vector<uint8_t> p(3 + 8 + payload.size());
+    p[0] = 0x06;
+    p[1] = 0x00;
+    p[2] = 0x01;
+    uint8_t* end = var_uint_write_forward(p.data() + 3, port);
     size_t headerLength = (size_t)(end - p.data());
     memcpy(p.data() + headerLength, payload.data(), payload.size());
     p.resize(headerLength + payload.size());
@@ -159,9 +173,40 @@ std::vector<uint8_t> pattern(size_t length)
 
 BOOST_AUTO_TEST_SUITE(datagram)
 
-BOOST_AUTO_TEST_CASE(application_type_is_0x06)
+BOOST_AUTO_TEST_CASE(datagrams_are_experimental_type_1_of_application_type_0x06)
 {
-    BOOST_TEST(AT_DATAGRAM == 0x06);
+    BOOST_TEST(AT_EXPERIMENTAL == 0x06);
+    BOOST_TEST(ET_DATAGRAM == 0x0001);
+}
+
+BOOST_AUTO_TEST_CASE(other_experimental_records_are_dropped)
+{
+    DatagramFixture f;
+    struct nc_datagram_listener l;
+    f.run([&]() { nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f); });
+    BOOST_REQUIRE(l.port == 64u);
+    // Too short for the experimental type.
+    f.handle({0x06});
+    f.handle({0x06, 0x00});
+    // The reserved experimental type 0x0000 and unknown ones, with what
+    // would be a datagram for the port after them.
+    f.handle({0x06, 0x00, 0x00, 0x40, 0x40, 0x00, 'x'});
+    f.handle({0x06, 0x00, 0x02, 0x40, 0x40, 0x00, 'x'});
+    f.handle({0x06, 0x01, 0x00, 0x40, 0x40, 0x00, 'x'});
+    f.handle({0x06, 0xFF, 0xFF, 0x40, 0x40, 0x00, 'x'});
+    // The old format without the experimental type, for port 64 with a 2
+    // and an 8 byte varint and for the 1 byte port 1.
+    f.handle({0x06, 0x40, 0x40, 0x00, 'x'});
+    f.handle({0x06, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 'x'});
+    f.handle({0x06, 0x01, 0x00, 'x'});
+    BOOST_TEST(f.received_.empty());
+    // Nothing is sent back.
+    BOOST_TEST(f.sent_.empty());
+    // The connection still takes datagrams.
+    f.handle(packet(64, {0x00, 'x'}));
+    BOOST_REQUIRE(f.received_.size() == 1u);
+    BOOST_TEST(f.received_[0] == std::vector<uint8_t>({0x00, 'x'}));
+    f.run([&]() { nc_datagram_listener_remove(&l); });
 }
 
 BOOST_AUTO_TEST_CASE(ports_never_reused_after_close)
@@ -247,11 +292,11 @@ BOOST_AUTO_TEST_CASE(malformed_packets_dropped)
     struct nc_datagram_listener l;
     f.run([&]() { nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f); });
     // No port.
-    f.handle({AT_DATAGRAM});
+    f.handle({0x06, 0x00, 0x01});
     // A 2 byte varint port which is cut off.
-    f.handle({AT_DATAGRAM, 0x40});
+    f.handle({0x06, 0x00, 0x01, 0x40});
     // An 8 byte varint port which is cut off.
-    f.handle({AT_DATAGRAM, 0xC0, 0, 0, 0, 0, 0, 0});
+    f.handle({0x06, 0x00, 0x01, 0xC0, 0, 0, 0, 0, 0, 0});
     BOOST_TEST(f.received_.empty());
     f.run([&]() { nc_datagram_listener_remove(&l); });
 }
@@ -260,24 +305,28 @@ BOOST_AUTO_TEST_CASE(max_payload_depends_on_port_length)
 {
     DatagramFixture f;
     f.run([&]() {
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 63) == defaultPacketSize - 2);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == defaultPacketSize - 3);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16384) == defaultPacketSize - 5);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 9);
+        // Application type, experimental type and port.
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 4);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 63) == defaultPacketSize - 4);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == defaultPacketSize - 5);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16383) == defaultPacketSize - 5);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 16384) == defaultPacketSize - 7);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, (1ull << 30) - 1) == defaultPacketSize - 7);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 11);
     });
 }
 
-BOOST_AUTO_TEST_CASE(default_packet_size_is_1034)
+BOOST_AUTO_TEST_CASE(default_packet_size_is_1036)
 {
     // Room for 1024 bytes of udp payload in a udp tunnel datagram with the
-    // largest port: 1 byte type, 8 byte port and 1 byte tunnel flags.
-    BOOST_TEST(NC_DATAGRAM_DEFAULT_PACKET_SIZE == 1034);
+    // largest port: 1 byte application type, 2 byte experimental type, 8
+    // byte port and 1 byte tunnel flags.
+    BOOST_TEST(NC_DATAGRAM_DEFAULT_PACKET_SIZE == 1036);
     // A build whose communication buffer cannot hold it uses its capacity.
     DatagramFixture f;
     f.run([&]() {
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 9);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 4);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1ull << 30) == defaultPacketSize - 11);
     });
 }
 
@@ -287,19 +336,19 @@ BOOST_AUTO_TEST_CASE(packet_size_is_raised_up_to_the_capacity)
     f.run([&]() {
         // A smaller size than the current one changes nothing.
         nc_datagram_raise_packet_size(&f.dc_, 100);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == defaultPacketSize - 4);
         // 1200 with the default communication buffer, the capacity of the
         // build if that is smaller.
         const size_t raised = std::min<size_t>(1200, capacity);
         nc_datagram_raise_packet_size(&f.dc_, raised);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 2);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == raised - 3);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 4);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == raised - 5);
         // The packet size never decreases.
         nc_datagram_raise_packet_size(&f.dc_, raised - 100);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 4);
         // It is capped by what the communication buffer holds.
         nc_datagram_raise_packet_size(&f.dc_, 100000);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == capacity - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == capacity - 4);
     });
 }
 
@@ -309,8 +358,8 @@ BOOST_AUTO_TEST_CASE(packet_of_a_raised_packet_size_is_sent_whole, *boost::unit_
     // packet of a raised packet size, which needs a capacity above the
     // default packet size to exist.
     DatagramFixture f;
-    std::vector<uint8_t> small = pattern(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2);
-    std::vector<uint8_t> large = pattern(capacity - 2);
+    std::vector<uint8_t> small = pattern(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 4);
+    std::vector<uint8_t> large = pattern(capacity - 4);
     f.run([&]() {
         // The slot of this send is kept for reuse when it completes.
         BOOST_TEST(nc_datagram_send(&f.dc_, 1, small.data(), small.size()) == NABTO_EC_OK);
@@ -335,15 +384,15 @@ BOOST_AUTO_TEST_CASE(packet_format)
         BOOST_TEST(nc_datagram_send(&f.dc_, 300, NULL, 0) == NABTO_EC_OK);
     });
     BOOST_REQUIRE(f.sent_.size() == 2u);
-    BOOST_TEST(f.sent_[0] == std::vector<uint8_t>({0x06, 0x05, 0x01, 0x02}));
-    BOOST_TEST(f.sent_[1] == std::vector<uint8_t>({0x06, 0x41, 0x2C}));
+    BOOST_TEST(f.sent_[0] == std::vector<uint8_t>({0x06, 0x00, 0x01, 0x05, 0x01, 0x02}));
+    BOOST_TEST(f.sent_[1] == std::vector<uint8_t>({0x06, 0x00, 0x01, 0x41, 0x2C}));
 }
 
 BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
 {
     DatagramFixture f;
-    std::vector<uint8_t> max = pattern(defaultPacketSize - 2);
-    std::vector<uint8_t> tooLarge = pattern(defaultPacketSize - 1);
+    std::vector<uint8_t> max = pattern(defaultPacketSize - 4);
+    std::vector<uint8_t> tooLarge = pattern(defaultPacketSize - 3);
     f.run([&]() {
         BOOST_TEST(nc_datagram_send(&f.dc_, 1, tooLarge.data(), tooLarge.size()) == NABTO_EC_INVALID_ARGUMENT);
         // With a 2 byte port the largest payload is one byte smaller.
@@ -355,7 +404,7 @@ BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
     });
     BOOST_REQUIRE(f.sent_.size() == 1u);
     BOOST_TEST(f.sent_[0].size() == defaultPacketSize);
-    BOOST_TEST(std::vector<uint8_t>(f.sent_[0].begin() + 2, f.sent_[0].end()) == max);
+    BOOST_TEST(f.sent_[0] == packet(1, max));
 }
 
 BOOST_AUTO_TEST_CASE(full_send_queue_drops)
@@ -536,7 +585,7 @@ BOOST_AUTO_TEST_CASE(packet_size_fits_a_dtls_record)
     auto tp = nabto::test::TestPlatform::create();
     nabto::test::DtlsPair pair(*tp);
     pair.connect();
-    std::vector<uint8_t> full = packet(UINT64_C(1) << 30, pattern(largest - 9));
+    std::vector<uint8_t> full = packet(UINT64_C(1) << 30, pattern(largest - 11));
     BOOST_REQUIRE(full.size() == largest);
     BOOST_TEST(pair.serverSendBytes(full) == NABTO_EC_OK);
     BOOST_TEST(pair.clientReceivedBytes_ == full);
@@ -571,7 +620,7 @@ BOOST_AUTO_TEST_CASE(max_payload_fits_a_small_communication_buffer)
         nc_datagram_connection_init(&dc, pl, NULL, NULL, &testOwner.ref);
         nc_datagram_raise_packet_size(&dc, 100000);
         size_t max = nc_datagram_max_payload(&dc, 1);
-        BOOST_TEST(max < (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2));
+        BOOST_TEST(max < (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 4));
         std::vector<uint8_t> largest = packet(1, pattern(max));
         BOOST_TEST(pair.serverSendBytes(largest) == NABTO_EC_OK);
         BOOST_TEST(pair.clientReceivedBytes_ == largest);
