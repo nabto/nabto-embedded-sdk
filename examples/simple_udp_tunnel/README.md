@@ -13,9 +13,10 @@ The example shows how a device
 - adds udp tunnel services with `nabto_device_add_udp_tunnel_service`,
 - answers the authorization requests for the udp tunnel actions
   `UdpTunnel:GetService` and `UdpTunnel:Connect`,
-- tunes the idle timeout and the MaxDatagramSize of new flows with
-  `nabto_device_set_udp_tunnel_idle_timeout` and
-  `nabto_device_set_udp_tunnel_max_datagram_size`.
+- tunes the idle timeout, the MaxDatagramSize and the fragment threshold
+  of new flows with `nabto_device_set_udp_tunnel_idle_timeout`,
+  `nabto_device_set_udp_tunnel_max_datagram_size` and
+  `nabto_device_set_udp_tunnel_fragment_threshold`.
 
 Udp tunnels are an experimental feature, the functions are declared in
 `nabto/nabto_device_experimental.h`.
@@ -163,6 +164,8 @@ Tuning, experimental:
 ```
 --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120).
 --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048).
+--fragment-threshold <bytes>  Largest udp payload new flows send in one packet,
+                        1 to 1425 bytes (default 1024).
 ```
 
 The MaxDatagramSize is the largest udp payload a flow carries in either
@@ -172,6 +175,14 @@ socket, its reassemblies and one reply waiting for send slots. Larger
 payloads are dropped. On macOS the operating system refuses udp payloads
 above 9216 bytes from the device to the service, as the device sends with
 the default socket buffer of the platform.
+
+The fragment threshold is the largest udp payload the device sends to the
+client in one packet, a larger payload is split into fragments which all
+have to arrive. It only concerns what the device sends, the client has its
+own. A lower value gives smaller packets on the network, a higher value
+fragments fewer payloads but only works if the network path between the
+device and the client carries the larger packets. The largest value, 1425
+bytes, is for the default communication buffer of 1500 bytes.
 
 Test options, used by the interop test of the client SDK and not needed
 otherwise:

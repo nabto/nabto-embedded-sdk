@@ -49,7 +49,8 @@ enum {
     OPTION_DENY,
     OPTION_FLOW_LIMIT,
     OPTION_IDLE_TIMEOUT,
-    OPTION_MAX_DATAGRAM_SIZE
+    OPTION_MAX_DATAGRAM_SIZE,
+    OPTION_FRAGMENT_THRESHOLD
 };
 
 struct service {
@@ -81,6 +82,8 @@ struct args {
     uint32_t idleTimeout;
     // 0 keeps the default.
     size_t maxDatagramSize;
+    // 0 keeps the default.
+    size_t fragmentThreshold;
 };
 
 static const char* keyFile = "device.key";
@@ -185,6 +188,14 @@ int main(int argc, char** argv)
         ec = nabto_device_set_udp_tunnel_max_datagram_size(device, args.maxDatagramSize);
         if (ec != NABTO_DEVICE_EC_OK) {
             printf("Could not set the udp tunnel MaxDatagramSize. %s" NEWLINE, nabto_device_error_get_message(ec));
+            goto cleanup;
+        }
+    }
+
+    if (args.fragmentThreshold != 0) {
+        ec = nabto_device_set_udp_tunnel_fragment_threshold(device, args.fragmentThreshold);
+        if (ec != NABTO_DEVICE_EC_OK) {
+            printf("Could not set the udp tunnel fragment threshold. %s" NEWLINE, nabto_device_error_get_message(ec));
             goto cleanup;
         }
     }
@@ -345,6 +356,8 @@ void print_help(const char* name)
     printf("Tuning, experimental:" NEWLINE);
     printf("  --idle-timeout <s>      Idle timeout of new flows, 1 to 86400 seconds (default 120)." NEWLINE);
     printf("  --max-datagram-size <n> MaxDatagramSize of new flows, 1 to 65507 bytes (default 2048)." NEWLINE);
+    printf("  --fragment-threshold <bytes>  Largest udp payload new flows send in one packet," NEWLINE);
+    printf("                          1 to 1425 bytes (default 1024)." NEWLINE);
     printf("Test options, used by the interop test of the client SDK:" NEWLINE);
     printf("  --deny <id>             Deny GetService and Connect for a service, repeatable." NEWLINE);
     printf("  --flow-limit <type:n>   Limit the flows to services of a type, repeatable." NEWLINE);
@@ -444,6 +457,7 @@ bool parse_args(int argc, char** argv, struct args* args)
     const char x9s[] = "";  const char* x9l[] = { "idle-timeout", 0 };
     const char x10s[] = ""; const char* x10l[] = { "max-datagram-size", 0 };
     const char x11s[] = ""; const char* x11l[] = { "offline", 0 };
+    const char x12s[] = ""; const char* x12l[] = { "fragment-threshold", 0 };
 
     const struct { int k; int f; const char *s; const char*const* l; } opts[] = {
         { OPTION_HELP, GOPT_NOARG, x1s, x1l },
@@ -457,6 +471,7 @@ bool parse_args(int argc, char** argv, struct args* args)
         { OPTION_IDLE_TIMEOUT, GOPT_ARG, x9s, x9l },
         { OPTION_MAX_DATAGRAM_SIZE, GOPT_ARG, x10s, x10l },
         { OPTION_OFFLINE, GOPT_NOARG, x11s, x11l },
+        { OPTION_FRAGMENT_THRESHOLD, GOPT_ARG, x12s, x12l },
         {0,0,0,0}
     };
 
@@ -530,6 +545,17 @@ bool parse_args(int argc, char** argv, struct args* args)
             ok = false;
         } else {
             args->maxDatagramSize = (size_t)v;
+        }
+    }
+    if (gopt_arg(options, OPTION_FRAGMENT_THRESHOLD, &value)) {
+        // The device checks the upper bound, it depends on the build.
+        char* end = NULL;
+        unsigned long v = strtoul(value, &end, 10);
+        if (*value == '\0' || *end != '\0' || v < 1 || v > 65535) {
+            printf("Invalid --fragment-threshold %s" NEWLINE, value);
+            ok = false;
+        } else {
+            args->fragmentThreshold = (size_t)v;
         }
     }
     // The strings point into argv, so the options can be freed.
