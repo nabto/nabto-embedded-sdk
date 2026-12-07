@@ -213,14 +213,21 @@ BOOST_AUTO_TEST_CASE(ports_never_reused_after_close)
 {
     DatagramFixture f;
     std::vector<uint64_t> ports;
+    std::vector<np_error_code> results;
     f.run([&]() {
         for (int i = 0; i < 5; i++) {
             struct nc_datagram_listener l;
-            BOOST_REQUIRE(nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f) == NABTO_EC_OK);
+            np_error_code ec = nc_datagram_listen(&f.dc_, &l, &DatagramFixture::receive, &f);
+            results.push_back(ec);
+            if (ec != NABTO_EC_OK) {
+                return;
+            }
             ports.push_back(l.port);
             nc_datagram_listener_remove(&l);
         }
     });
+    BOOST_TEST(results == std::vector<np_error_code>(5, NABTO_EC_OK), boost::test_tools::per_element());
+    BOOST_REQUIRE(ports.size() == 5u);
     // Ports 1 to 63 are reserved for listeners on fixed ports.
     BOOST_TEST(ports.front() == 64u);
     for (size_t i = 1; i < ports.size(); i++) {

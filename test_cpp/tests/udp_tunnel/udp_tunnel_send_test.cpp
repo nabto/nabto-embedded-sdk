@@ -94,16 +94,24 @@ class SendFixture {
     enum nm_udp_tunnel_send_result sendBytes(uint64_t port, uint64_t* nextId, size_t peerMax, const std::vector<uint8_t>& payload)
     {
         enum nm_udp_tunnel_send_result r = NM_UDP_TUNNEL_SEND_DROPPED;
+        np_error_code opened = NABTO_EC_OK;
+        // No assertion on the event thread: a fatal one would throw before
+        // run is told the function is done.
         run([&]() {
             auto it = senders_.find(port);
             if (it == senders_.end()) {
                 auto sender = std::unique_ptr<struct nm_udp_tunnel_sender>(new struct nm_udp_tunnel_sender);
                 nm_udp_tunnel_sender_init(sender.get());
-                BOOST_REQUIRE(nm_udp_tunnel_sender_open(sender.get(), &dc_, port, nextId, peerMax, threshold_) == NABTO_EC_OK);
+                opened = nm_udp_tunnel_sender_open(sender.get(), &dc_, port, nextId, peerMax, threshold_);
+                if (opened != NABTO_EC_OK) {
+                    nm_udp_tunnel_sender_deinit(sender.get());
+                    return;
+                }
                 it = senders_.emplace(port, std::move(sender)).first;
             }
             r = nm_udp_tunnel_sender_send(it->second.get(), payload.data(), payload.size());
         });
+        BOOST_REQUIRE(opened == NABTO_EC_OK);
         return r;
     }
 
