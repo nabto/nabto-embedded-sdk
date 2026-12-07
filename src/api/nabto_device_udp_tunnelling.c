@@ -90,3 +90,13 @@ nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDat
     nabto_device_threads_mutex_unlock(dev->eventMutex);
     return nabto_device_error_core_to_api(ec);
 }
+
+NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_fragment_threshold(NabtoDevice* device, size_t bytes)
+{
+    struct nabto_device_context* dev = (struct nabto_device_context*)device;
+    nabto_device_threads_mutex_lock(dev->eventMutex);
+    np_error_code ec = nm_udp_tunnels_set_fragment_threshold(&dev->udpTunnels, bytes);
+    nabto_device_threads_mutex_unlock(dev->eventMutex);
+    return nabto_device_error_core_to_api(ec);
+}

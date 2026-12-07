@@ -84,6 +84,15 @@ np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnel
     return NABTO_EC_OK;
 }
 
+np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunnels, size_t fragmentThreshold)
+{
+    if (fragmentThreshold < 1 || fragmentThreshold > NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
+    tunnels->fragmentThreshold = fragmentThreshold;
+    return NABTO_EC_OK;
+}
+
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)
 {
     // The id is one CoAP path segment: an empty id or one with a slash

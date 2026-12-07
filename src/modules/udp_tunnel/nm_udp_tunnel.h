@@ -247,6 +247,16 @@ np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, ui
  */
 np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnels, size_t maxDatagramSize);
 
+/**
+ * Set the fragment threshold of flows created from now on, 1 to
+ * NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD bytes, see
+ * NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD.
+ *
+ * @retval NABTO_EC_INVALID_ARGUMENT  The value is out of range, nothing is
+ *         changed.
+ */
+np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunnels, size_t fragmentThreshold);
+
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service(struct nm_udp_tunnels* tunnels, const char* id);
 struct nm_udp_tunnel_service* nm_udp_tunnels_find_service_by_weak_ptr(struct nm_udp_tunnels* tunnels, void* weakPtr);
 size_t nm_udp_tunnels_flows_by_type(struct nm_udp_tunnels* tunnels, const char* type);

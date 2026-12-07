@@ -320,6 +320,45 @@ nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds);
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
 nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDatagramSize);
 
+/**
+ * Set the fragment threshold of the device for udp tunnel flows: the largest
+ * udp payload the device sends to a client on a flow in one packet.
+ *
+ * A udp payload of at most this many bytes is sent as one datagram, a larger
+ * one is split into fragments, which all have to arrive for the client to
+ * get the payload. No packet the device sends on a flow, fragment or not,
+ * carries more than this many bytes plus 1 of udp tunnel data, which is the
+ * udp payload and the udp tunnel header. So a lower value gives smaller
+ * packets on the network for every payload and a higher value fragments
+ * fewer payloads. The value is the same whatever the datagram port of the
+ * flow is. The default is 1024 bytes, which keeps the packets on the network
+ * well below the common mtu of 1500 bytes.
+ *
+ * The fragment threshold decides what gets through in one packet, the
+ * MaxDatagramSize decides what gets through at all, see
+ * nabto_device_set_udp_tunnel_max_datagram_size: a udp payload larger than
+ * the MaxDatagramSize of the device or of the client is dropped. A udp
+ * payload which would need more than 255 fragments is dropped too, so a
+ * small threshold also lowers the largest udp payload which gets through. A
+ * threshold above the default only works if the network path between the
+ * device and the client carries the larger packets, else they are lost.
+ *
+ * The value only concerns what the device sends, it is not negotiated with
+ * the client and the device receives packets up to its communication buffer
+ * whatever the value is. A new value applies to flows created afterwards.
+ *
+ * @param device [in]  The device instance.
+ * @param bytes [in]   1 to 1425 bytes. 1425 is the largest value with the
+ *                     default communication buffer of 1500 bytes, a build
+ *                     with another NABTO_COMMUNICATION_BUFFER_LENGTH has
+ *                     that length minus 75 as its largest value.
+ * @retval NABTO_DEVICE_EC_OK if the threshold is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if bytes is out of range, the
+ *         threshold is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_fragment_threshold(NabtoDevice* device, size_t bytes);
+
 
 #ifdef __cplusplus
 } // extern c #endif

@@ -15,6 +15,7 @@
 #include <platform/np_allocator.h>
 #include <nabto/nabto_device.h>
 #include <nabto/nabto_device_experimental.h>
+#include <api/nabto_device_defines.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
 #include <platform/np_logging.h>
@@ -872,6 +873,69 @@ BOOST_AUTO_TEST_CASE(api_max_datagram_size_is_validated)
     BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65508) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_max_datagram_size(device, 65507) == NABTO_DEVICE_EC_OK);
+    nabto_device_free(device);
+}
+
+BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_validated)
+{
+    // The largest threshold fills the communication buffer minus the
+    // datagram overhead with an 8 byte port.
+#if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD == 1425);
+#endif
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 10 == NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    tunnels.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
+    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, 0) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(tunnels.fragmentThreshold == (size_t)NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD);
+    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, 1) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.fragmentThreshold == 1u);
+    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) == NABTO_EC_OK);
+    BOOST_TEST(tunnels.fragmentThreshold == (size_t)NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
+}
+
+BOOST_AUTO_TEST_CASE(flow_uses_the_fragment_threshold_set_before_it_was_created)
+{
+    FlowFixture f;
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), 1200) == NABTO_EC_OK); });
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+
+    // A later change applies to new flows only.
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), 500) == NABTO_EC_OK); });
+
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+    std::vector<uint8_t> whole(1200, 0x07);
+    f.serviceSend(flowEndpoint, whole);
+    BOOST_REQUIRE(f.waitForPayloadToClient(whole));
+    BOOST_TEST(f.datagramsToClient().size() == 1u);
+    std::vector<uint8_t> split(1201, 0x08);
+    f.serviceSend(flowEndpoint, split);
+    BOOST_REQUIRE(f.waitForPayloadToClient(split));
+    auto datagrams = f.datagramsToClient();
+    BOOST_TEST(datagrams.size() == 3u);
+    for (auto& d : datagrams) {
+        BOOST_TEST(d.size() <= 1201u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(api_fragment_threshold_is_validated)
+{
+    NabtoDevice* device = nabto_device_new();
+    BOOST_REQUIRE(device != NULL);
+    BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1024u);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1024u);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1u);
     nabto_device_free(device);
 }
 
