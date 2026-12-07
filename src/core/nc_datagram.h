@@ -27,11 +27,16 @@ extern "C" {
  */
 
 /**
- * The packet size of a connection: the largest DTLS plaintext a datagram
- * packet may use, application type and port included. The client SDK uses
- * the same value.
+ * The packet size of a connection is the largest DTLS plaintext a datagram
+ * packet may use, application type and port included. It is this value
+ * unless a user of the connection raises it, see
+ * nc_datagram_raise_packet_size, and it is never more than the capacity of
+ * the connection: the communication buffer minus
+ * NC_DATAGRAM_BUFFER_OVERHEAD. The default holds 1024 bytes of udp payload
+ * in a udp tunnel datagram with the largest port: 1 byte application type,
+ * 8 byte port and 1 byte tunnel flags.
  */
-#define NC_DATAGRAM_PACKET_SIZE 1024
+#define NC_DATAGRAM_DEFAULT_PACKET_SIZE 1034
 
 /**
  * What a datagram packet needs in a communication buffer besides its DTLS
@@ -40,7 +45,8 @@ extern "C" {
  * bytes are a margin for wolfSSL, which reserves room for a DTLS handshake
  * header when it computes the largest application data record for its mtu
  * (wolfSSL_GetMaxFragSize) and refuses a larger write. A build with a small
- * communication buffer gets a packet size below NC_DATAGRAM_PACKET_SIZE.
+ * communication buffer gets a packet size below
+ * NC_DATAGRAM_DEFAULT_PACKET_SIZE.
  */
 #define NC_DATAGRAM_BUFFER_OVERHEAD (16 + 13 + 8 + 16 + 12)
 
@@ -115,8 +121,12 @@ struct nc_datagram_connection {
     // structure alive until every send has completed.
     struct np_ref* owner;
     bool closed;
-    // The packet size of the connection, 0 until it is known.
-    size_t packetSize;
+    // The packet size users of the connection have asked for, at least
+    // NC_DATAGRAM_DEFAULT_PACKET_SIZE.
+    size_t requestedPacketSize;
+    // The communication buffer minus NC_DATAGRAM_BUFFER_OVERHEAD, 0 until
+    // it is known.
+    size_t capacity;
     // Waiting for a send slot, the first is told first.
     struct nn_llist capacityWaiters;
 };
@@ -147,11 +157,21 @@ void nc_datagram_listener_remove(struct nc_datagram_listener* listener);
 
 /**
  * The largest payload which can be sent to a port, maxDatagramPayload in the
- * protocol documentation. The packet size is NC_DATAGRAM_PACKET_SIZE or less
- * if the communication buffer cannot hold that much plaintext. It is 0 while
- * no communication buffer can be allocated to learn its size.
+ * protocol documentation: the packet size of the connection minus the
+ * application type and the port. The packet size is the requested packet
+ * size or less if the communication buffer cannot hold that much plaintext.
+ * It is 0 while no communication buffer can be allocated to learn its size.
  */
 size_t nc_datagram_max_payload(struct nc_datagram_connection* dc, uint64_t port);
+
+/**
+ * Raise the requested packet size of the connection to at least packetSize.
+ * The requested packet size never decreases, so users of the connection
+ * which need different sizes each get at least what they asked for. The
+ * packet size of the connection is still capped by its capacity, a user
+ * reads nc_datagram_max_payload to learn what it may send.
+ */
+void nc_datagram_raise_packet_size(struct nc_datagram_connection* dc, size_t packetSize);
 
 /**
  * The number of datagrams which can be sent right now before the send queue

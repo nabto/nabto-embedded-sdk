@@ -6,6 +6,7 @@
 #include <core/nc_client_connection.h>
 #include <core/nc_connection_event.h>
 #include <core/nc_datagram.h>
+#include <modules/communication_buffer/nm_communication_buffer.h>
 #include <platform/interfaces/np_udp.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_platform.h>
@@ -37,6 +38,31 @@ struct nc_coap_server_request;
  */
 #define NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE 2048
 #define NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE 65507
+
+/**
+ * The fragment threshold is the largest udp payload a flow sends to the
+ * client in one datagram, a larger payload is fragmented. No datagram of a
+ * flow, fragment or not, carries more than the threshold plus 1 bytes of
+ * tunnel data, the flags included. The threshold does not depend on the
+ * length of the datagram port, so a flow raises the packet size of its
+ * connection to the threshold plus NM_UDP_TUNNEL_PACKET_OVERHEAD. If the
+ * connection cannot carry that much, the flow fragments to what it can.
+ */
+#define NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD 1024
+
+/**
+ * What a datagram packet holds besides the udp payload of an unfragmented
+ * tunnel datagram: 1 byte application type, up to 8 bytes port and 1 byte
+ * flags.
+ */
+#define NM_UDP_TUNNEL_PACKET_OVERHEAD (1 + 8 + 1)
+
+/**
+ * The largest fragment threshold, the largest one a connection can carry
+ * with any port: 1425 bytes with the default communication buffer of 1500
+ * bytes.
+ */
+#define NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD (NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD - NM_UDP_TUNNEL_PACKET_OVERHEAD)
 
 /**
  * The flows on the device, across all services and connections.
@@ -76,6 +102,9 @@ struct nm_udp_tunnel_sender {
     // The counter of the connection, shared by its flows.
     uint64_t* nextDatagramId;
     size_t peerMaxDatagramSize;
+    size_t fragmentThreshold;
+    // Where a datagram payload is written, fragmentThreshold + 1 bytes.
+    uint8_t* packet;
     // A copy of the waiting payload, NULL if none waits.
     uint8_t* waiting;
     struct nm_udp_tunnel_split split;
@@ -155,6 +184,8 @@ struct nm_udp_tunnel_flow {
     // The device's MaxDatagramSize told to the client when the flow was
     // created.
     size_t maxDatagramSize;
+    // The fragment threshold when the flow was created.
+    size_t fragmentThreshold;
 
     // The idle timeout told to the client when the flow was created.
     uint32_t idleTimeoutMs;
@@ -173,6 +204,7 @@ struct nm_udp_tunnels {
     struct nn_string_int_map limitsByType;
     size_t maxFlows;
     size_t maxDatagramSize;
+    size_t fragmentThreshold;
     uint32_t idleTimeoutMs;
     uint8_t* weakPtrCounter;
     struct nc_connection_events_listener connectionEvents;
@@ -264,20 +296,28 @@ enum nm_udp_tunnel_send_result {
 void nm_udp_tunnel_sender_init(struct nm_udp_tunnel_sender* sender);
 
 /**
- * Open the sender for a datagram port of a connection.
+ * Open the sender for a datagram port of a connection, once after init. The
+ * sender raises the packet size of the connection to fit fragmentThreshold,
+ * see NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD.
+ *
+ * @retval NABTO_EC_OK  The sender is open.
+ * @retval NABTO_EC_OUT_OF_MEMORY  The sender is not open, deinit is still
+ *         allowed.
  */
-void nm_udp_tunnel_sender_open(struct nm_udp_tunnel_sender* sender, struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize);
+np_error_code nm_udp_tunnel_sender_open(struct nm_udp_tunnel_sender* sender, struct nc_datagram_connection* dc, uint64_t port, uint64_t* nextDatagramId, size_t peerMaxDatagramSize, size_t fragmentThreshold);
 
 /**
- * Drop a waiting payload and stop waiting for send slots. Allowed more than
- * once.
+ * Drop a waiting payload, stop waiting for send slots and free the buffers
+ * of the sender. Allowed more than once.
  */
 void nm_udp_tunnel_sender_deinit(struct nm_udp_tunnel_sender* sender);
 
 /**
- * Send a udp payload, see struct nm_udp_tunnel_sender. A payload is dropped
- * if it is larger than peerMaxDatagramSize, needs more than 255 fragments,
- * cannot be copied or exceeds the waiting budget.
+ * Send a udp payload, see struct nm_udp_tunnel_sender. A payload of at most
+ * the fragment threshold is sent unfragmented if the connection can carry
+ * it, a larger one is fragmented. A payload is dropped if it is larger than
+ * peerMaxDatagramSize, needs more than 255 fragments, cannot be copied or
+ * exceeds the waiting budget.
  */
 enum nm_udp_tunnel_send_result nm_udp_tunnel_sender_send(struct nm_udp_tunnel_sender* sender, const uint8_t* payload, size_t length);
 

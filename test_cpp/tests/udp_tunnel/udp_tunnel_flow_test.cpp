@@ -195,6 +195,7 @@ class FlowFixture {
         memset(&tunnels_, 0, sizeof(tunnels_));
         tunnels_.device = device_;
         tunnels_.maxDatagramSize = NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE;
+        tunnels_.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
         tunnels_.idleTimeoutMs = 120000;
         nn_llist_init(&tunnels_.flows);
         memset(&service_, 0, sizeof(service_));
@@ -373,6 +374,16 @@ class FlowFixture {
         return toClient_;
     }
 
+    /**
+     * The tunnel payloads, after the application type and the port, of the
+     * datagrams sent to the client so far.
+     */
+    std::vector<std::vector<uint8_t> > datagramsToClient()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return datagramsToClient_;
+    }
+
     static uint64_t datagramPort(const Response& r)
     {
         auto info = nlohmann::json::from_cbor(r.payload);
@@ -411,6 +422,10 @@ class FlowFixture {
         uint8_t portLength = 0;
         if (n > 1 && var_uint_read(p + 1, (uint16_t)(n - 1), &port, &portLength) && n > 1u + portLength) {
             // The client side of the tunnel.
+            {
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                self->datagramsToClient_.emplace_back(p + 1 + portLength, p + n);
+            }
             uint32_t now = np_timestamp_now_ms(&self->pl_->timestamp);
             nm_udp_tunnel_reassembler_handle(&self->clientReassembler_, p + 1 + portLength, n - 1 - portLength, now, &FlowFixture::deliveredToClient, self);
         }
@@ -434,6 +449,7 @@ class FlowFixture {
     std::mutex mutex_;
     std::condition_variable sentCondition_;
     std::vector<std::vector<uint8_t> > toClient_;
+    std::vector<std::vector<uint8_t> > datagramsToClient_;
     struct nm_udp_tunnel_reassembler clientReassembler_;
 };
 
@@ -471,6 +487,30 @@ BOOST_AUTO_TEST_CASE(flows_get_dynamic_datagram_ports_from_64)
     BOOST_REQUIRE(r2.code == NABTO_COAP_CODE(2,01));
     BOOST_TEST(FlowFixture::datagramPort(r1) == 64u);
     BOOST_TEST(FlowFixture::datagramPort(r2) == 65u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_sends_a_reply_of_1024_bytes_in_one_datagram)
+{
+    // The default fragment threshold is 1024 bytes, also on the 2 byte port
+    // of the flow.
+    FlowFixture f;
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    BOOST_TEST(port >= 64u);
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    std::vector<uint8_t> whole(1024, 0x05);
+    f.serviceSend(flowEndpoint, whole);
+    BOOST_REQUIRE(f.waitForPayloadToClient(whole));
+    BOOST_TEST(f.datagramsToClient().size() == 1u);
+    std::vector<uint8_t> split(1025, 0x06);
+    f.serviceSend(flowEndpoint, split);
+    BOOST_REQUIRE(f.waitForPayloadToClient(split));
+    BOOST_TEST(f.datagramsToClient().size() == 3u);
 }
 
 BOOST_AUTO_TEST_CASE(flow_forwards_only_packets_from_the_service)

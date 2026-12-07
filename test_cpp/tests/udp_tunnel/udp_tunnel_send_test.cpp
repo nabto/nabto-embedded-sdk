@@ -4,6 +4,7 @@
 
 #include <core/nc_datagram.h>
 #include <core/nc_packet.h>
+#include <modules/communication_buffer/nm_communication_buffer.h>
 #include <modules/udp_tunnel/nm_udp_tunnel.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_event_queue_wrapper.h>
@@ -76,7 +77,8 @@ class SendFixture {
 
     /**
      * Send with the sender of the port, one sender for each port as for
-     * each flow.
+     * each flow. The sender of a port is opened at its first send, with the
+     * fragment threshold of the fixture at that time.
      */
     enum nm_udp_tunnel_send_result sendBytes(uint64_t port, uint64_t* nextId, size_t peerMax, const std::vector<uint8_t>& payload)
     {
@@ -86,12 +88,28 @@ class SendFixture {
             if (it == senders_.end()) {
                 auto sender = std::unique_ptr<struct nm_udp_tunnel_sender>(new struct nm_udp_tunnel_sender);
                 nm_udp_tunnel_sender_init(sender.get());
+                BOOST_REQUIRE(nm_udp_tunnel_sender_open(sender.get(), &dc_, port, nextId, peerMax, threshold_) == NABTO_EC_OK);
                 it = senders_.emplace(port, std::move(sender)).first;
             }
-            nm_udp_tunnel_sender_open(it->second.get(), &dc_, port, nextId, peerMax);
             r = nm_udp_tunnel_sender_send(it->second.get(), payload.data(), payload.size());
         });
         return r;
+    }
+
+    /**
+     * The tunnel payloads, after the application type and the port, of the
+     * datagrams sent so far.
+     */
+    std::vector<std::vector<uint8_t> > tunnelPayloads()
+    {
+        std::vector<std::vector<uint8_t> > out;
+        for (auto& p : sent_) {
+            uint64_t port = 0;
+            uint8_t portLength = 0;
+            BOOST_REQUIRE(var_uint_read(p.data() + 1, (uint16_t)(p.size() - 1), &port, &portLength));
+            out.emplace_back(p.begin() + 1 + portLength, p.end());
+        }
+        return out;
     }
 
     /**
@@ -171,6 +189,7 @@ class SendFixture {
     std::vector<std::vector<uint8_t> > sent_;
     std::vector<struct np_dtls_send_context*> pending_;
     std::map<uint64_t, std::unique_ptr<struct nm_udp_tunnel_sender> > senders_;
+    size_t threshold_ = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
 };
 
 std::vector<uint8_t> pattern(size_t length, uint8_t seed)
@@ -190,10 +209,157 @@ BOOST_AUTO_TEST_CASE(send_unfragmented_does_not_use_a_datagram_id)
 {
     SendFixture f;
     uint64_t nextId = 0;
-    BOOST_TEST(f.send(1, &nextId, 2048, 1021) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(f.send(1, &nextId, 2048, 1024) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(nextId == 0u);
     BOOST_REQUIRE(f.sent_.size() == 1u);
-    BOOST_TEST(f.sent_[0].size() == 1024u);
+    // Application type, 1 byte port, flags and the payload.
+    BOOST_TEST(f.sent_[0].size() == 1027u);
+}
+
+BOOST_AUTO_TEST_CASE(default_fragment_threshold_is_1024_for_every_port_length)
+{
+    BOOST_TEST(NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD == 1024);
+    // Ports with a 1, 2, 4 and 8 byte varint62.
+    std::vector<uint64_t> ports = {1, 64, 16384, UINT64_C(1) << 30};
+    for (uint64_t port : ports) {
+        BOOST_TEST_CONTEXT("port " << port)
+        {
+            SendFixture f;
+            uint64_t nextId = 0;
+            std::vector<uint8_t> whole = pattern(1024, 9);
+            std::vector<uint8_t> split = pattern(1025, 10);
+            BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
+            BOOST_TEST(f.sent_.size() == 1u);
+            BOOST_TEST(nextId == 0u);
+            BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
+            BOOST_TEST(f.sent_.size() == 3u);
+            BOOST_TEST(nextId == 1u);
+            auto out = f.reassembled(2048);
+            BOOST_REQUIRE(out.size() == 2u);
+            BOOST_TEST(out[0] == whole, boost::test_tools::per_element());
+            BOOST_TEST(out[1] == split, boost::test_tools::per_element());
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(fragment_threshold_1200)
+{
+    for (uint64_t port : {UINT64_C(1), UINT64_C(64)}) {
+        BOOST_TEST_CONTEXT("port " << port)
+        {
+            SendFixture f;
+            f.threshold_ = 1200;
+            uint64_t nextId = 0;
+            std::vector<uint8_t> whole = pattern(1200, 11);
+            std::vector<uint8_t> split = pattern(1201, 12);
+            BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
+            BOOST_TEST(f.sent_.size() == 1u);
+            BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
+            BOOST_TEST(f.sent_.size() == 3u);
+            auto payloads = f.tunnelPayloads();
+            BOOST_TEST(payloads[0].size() == 1201u);
+            for (auto& p : payloads) {
+                BOOST_TEST(p.size() <= 1201u);
+            }
+            auto out = f.reassembled(2048);
+            BOOST_REQUIRE(out.size() == 2u);
+            BOOST_TEST(out[0] == whole, boost::test_tools::per_element());
+            BOOST_TEST(out[1] == split, boost::test_tools::per_element());
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(largest_fragment_threshold_with_an_8_byte_port)
+{
+    // The largest threshold fills the capacity of the connection with the
+    // largest port.
+    SendFixture f;
+    f.threshold_ = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD;
+    uint64_t nextId = 0;
+    uint64_t port = UINT64_C(1) << 30;
+    std::vector<uint8_t> whole = pattern(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD, 13);
+    std::vector<uint8_t> split = pattern(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1, 14);
+    BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_REQUIRE(f.sent_.size() == 1u);
+    BOOST_TEST(f.sent_[0].size() == (size_t)(NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD));
+    BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(f.sent_.size() == 3u);
+    auto out = f.reassembled(2048);
+    BOOST_REQUIRE(out.size() == 2u);
+    BOOST_TEST(out[0] == whole, boost::test_tools::per_element());
+    BOOST_TEST(out[1] == split, boost::test_tools::per_element());
+}
+
+BOOST_AUTO_TEST_CASE(lowered_fragment_threshold_bounds_every_datagram)
+{
+    SendFixture f;
+    f.threshold_ = 500;
+    uint64_t nextId = 0;
+    std::vector<std::vector<uint8_t> > payloads = {
+        pattern(0, 15), pattern(500, 16), pattern(501, 17), pattern(1472, 18), pattern(2048, 19), pattern(16000, 20)};
+    for (auto& p : payloads) {
+        BOOST_TEST(f.sendBytes(64, &nextId, 65507, p) == NM_UDP_TUNNEL_SEND_OK);
+        f.drain();
+    }
+    auto sent = f.tunnelPayloads();
+    // 500 bytes are unfragmented, 501 bytes are fragments.
+    BOOST_REQUIRE(sent.size() > 3u);
+    BOOST_TEST(sent[1].size() == 501u);
+    BOOST_TEST(sent[1][0] == 0u);
+    BOOST_TEST(sent[2][0] == NM_UDP_TUNNEL_FLAG_FRAGMENTED);
+    for (auto& p : sent) {
+        BOOST_TEST(p.size() <= 501u);
+    }
+    auto out = f.reassembled(65507);
+    BOOST_REQUIRE(out.size() == payloads.size());
+    for (size_t i = 0; i < payloads.size(); i++) {
+        BOOST_TEST(out[i] == payloads[i], boost::test_tools::per_element());
+    }
+}
+
+namespace {
+uint16_t (*realBufferSize)(struct np_communication_buffer*) = NULL;
+uint16_t smallBufferSize(struct np_communication_buffer* buf)
+{
+    uint16_t size = realBufferSize(buf);
+    return size < 1024 ? size : 1024;
+}
+}
+
+BOOST_AUTO_TEST_CASE(threshold_above_the_capacity_of_the_connection_fragments_to_fit)
+{
+    // With a 1024 byte communication buffer the connection cannot carry a
+    // 1024 byte payload in one datagram, the sender fragments it to what the
+    // connection can carry.
+    const size_t capacity = 1024 - NC_DATAGRAM_BUFFER_OVERHEAD;
+    SendFixture f;
+    realBufferSize = f.pl_->buf.size;
+    f.pl_->buf.size = &smallBufferSize;
+    uint64_t nextId = 0;
+    std::vector<uint8_t> payload = pattern(1024, 23);
+    BOOST_TEST(f.sendBytes(64, &nextId, 2048, payload) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(f.sent_.size() == 2u);
+    for (auto& p : f.sent_) {
+        BOOST_TEST(p.size() <= capacity);
+    }
+    auto out = f.reassembled(2048);
+    BOOST_REQUIRE(out.size() == 1u);
+    BOOST_TEST(out[0] == payload, boost::test_tools::per_element());
+    f.pl_->buf.size = realBufferSize;
+}
+
+BOOST_AUTO_TEST_CASE(fragment_threshold_of_1)
+{
+    SendFixture f;
+    f.threshold_ = 1;
+    uint64_t nextId = 0;
+    BOOST_TEST(f.sendBytes(64, &nextId, 2048, pattern(1, 21)) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_REQUIRE(f.sent_.size() == 1u);
+    // A fragment needs at least 4 bytes of header and 1 of data, so nothing
+    // larger than 1 byte can be sent.
+    BOOST_TEST(f.sendBytes(64, &nextId, 2048, pattern(2, 22)) == NM_UDP_TUNNEL_SEND_DROPPED);
+    BOOST_TEST(f.sent_.size() == 1u);
+    BOOST_TEST(nextId == 0u);
 }
 
 BOOST_AUTO_TEST_CASE(datagram_id_never_repeats)
@@ -266,11 +432,11 @@ BOOST_AUTO_TEST_CASE(fragments_wait_for_free_slots)
 
 BOOST_AUTO_TEST_CASE(payload_of_more_than_16_fragments_is_sent_whole)
 {
-    // 16289 bytes need 17 fragments of at most 1018 bytes, one more than
+    // 16337 bytes need 17 fragments of at most 1021 bytes, one more than
     // the send queue holds.
     SendFixture f;
     uint64_t nextId = 0;
-    std::vector<uint8_t> payload = pattern(16289, 2);
+    std::vector<uint8_t> payload = pattern(16337, 2);
     BOOST_TEST(f.sendBytes(1, &nextId, 65507, payload) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(f.sent_.size() == (size_t)NC_DATAGRAM_MAX_QUEUED);
     f.drain();
@@ -288,7 +454,7 @@ BOOST_AUTO_TEST_CASE(largest_payload_is_sent_whole)
     std::vector<uint8_t> payload = pattern(65507, 3);
     BOOST_TEST(f.sendBytes(1, &nextId, 65507, payload) == NM_UDP_TUNNEL_SEND_OK);
     f.drain();
-    // ceil(65507 / 1018) fragments.
+    // ceil(65507 / 1021) fragments.
     BOOST_TEST(f.sent_.size() == 65u);
     auto out = f.reassembled(65507);
     BOOST_REQUIRE(out.size() == 1u);

@@ -27,6 +27,7 @@ np_error_code nm_udp_tunnels_init(struct nm_udp_tunnels* tunnels, struct nc_devi
     nn_string_int_map_init(&tunnels->limitsByType, np_allocator_get());
     tunnels->maxFlows = NM_UDP_TUNNEL_DEFAULT_MAX_FLOWS;
     tunnels->maxDatagramSize = NM_UDP_TUNNEL_DEFAULT_MAX_DATAGRAM_SIZE;
+    tunnels->fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
     tunnels->idleTimeoutMs = NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS;
     tunnels->weakPtrCounter = (void*)(1);
     tunnels->device = device;
