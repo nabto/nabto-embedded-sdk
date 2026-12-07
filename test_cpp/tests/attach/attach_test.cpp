@@ -502,6 +502,47 @@ BOOST_AUTO_TEST_CASE(attach, * boost::unit_test::timeout(300))
 }
 
 /**
+ * sc-4802: a DTLS looking packet from an endpoint the device did not send to
+ * must not become the endpoint the attach handshake continues with.
+ */
+BOOST_AUTO_TEST_CASE(attach_ignores_packet_from_unknown_endpoint, * boost::unit_test::timeout(300))
+{
+    auto ioService = nabto::IoService::create("test");
+    auto attachServer = nabto::test::AttachServer::create(ioService->getIoService());
+
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::AttachTest at(*tp, attachServer->getHostname(), attachServer->getPort(), attachServer->getRootCerts());
+    bool injected = false;
+    struct np_udp_endpoint activeEp;
+    memset(&activeEp, 0, sizeof(activeEp));
+    at.start([&activeEp](nabto::test::AttachTest& at){
+                 if (at.attachCount_ == (uint64_t)1) {
+                     activeEp = at.attach_.activeEp;
+                     at.end();
+                 }
+             },[&injected](nabto::test::AttachTest& at){
+                 if (!injected && at.attach_.state == NC_ATTACHER_STATE_DTLS_ATTACH_REQUEST) {
+                     injected = true;
+                     struct np_udp_endpoint ep;
+                     memset(&ep, 0, sizeof(ep));
+                     np_ip_address_assign_v4(&ep.ip, 0xC0000201); // 192.0.2.1
+                     ep.port = 4242;
+                     // content type handshake, followed by junk
+                     uint8_t packet[] = { 22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                     nc_attacher_handle_dtls_packet(&at.attach_, &ep, packet, sizeof(packet));
+                     BOOST_TEST(!at.attach_.hasActiveEp);
+                 }
+             });
+
+    at.waitForTestEnd();
+    uint16_t serverPort = attachServer->getPort();
+    attachServer->stop();
+    BOOST_TEST(injected);
+    BOOST_TEST(attachServer->attachCount_ == (uint64_t)1);
+    BOOST_TEST(activeEp.port == serverPort);
+}
+
+/**
  * This test sets the server timeout greater than the client timeout, and sets
  * the server to drop the 3rd packet it receives. This is here as wolfssl seems
  * to have an issue here.
