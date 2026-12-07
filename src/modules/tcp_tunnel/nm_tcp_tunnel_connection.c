@@ -1,3 +1,4 @@
+#include "nm_tcp_tunnel_connection.h"
 #include "nm_tcp_tunnel.h"
 #include <core/nc_stream.h>
 #include <platform/np_allocator.h>
@@ -147,9 +148,8 @@ np_error_code nm_tcp_tunnel_connection_init(struct nm_tcp_tunnel_service* servic
     return NABTO_EC_OK;
 }
 
-void nm_tcp_tunnel_connection_start(struct nm_tcp_tunnel_connection* connection, struct nm_tcp_tunnel_service* service)
+void nm_tcp_tunnel_connection_start(struct nm_tcp_tunnel_connection* connection)
 {
-    (void)service;
     NABTO_LOG_TRACE(LOG, "nm_tcp_tunnel_connection_start");
     // accept the stream
     nc_stream_accept(connection->stream);
