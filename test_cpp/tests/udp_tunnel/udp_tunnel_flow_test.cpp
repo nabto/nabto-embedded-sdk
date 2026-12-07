@@ -878,12 +878,16 @@ BOOST_AUTO_TEST_CASE(api_max_datagram_size_is_validated)
 
 BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_validated)
 {
-    // The largest threshold fills the communication buffer minus the
-    // datagram overhead with an 8 byte port.
+    // With the default communication buffer the largest threshold fills the
+    // buffer minus the datagram overhead with an 8 byte port.
 #if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
     BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD == 1425);
 #endif
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 10 == NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
+    // In every build it fits in the buffer and is never above the limit,
+    // which keeps it below what a client receives and a dtls record holds.
+    BOOST_TEST(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT == 1425);
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD <= NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT);
+    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 10 <= NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
     struct nm_udp_tunnels tunnels;
     memset(&tunnels, 0, sizeof(tunnels));
     tunnels.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
@@ -898,8 +902,11 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_validated)
 
 BOOST_AUTO_TEST_CASE(flow_uses_the_fragment_threshold_set_before_it_was_created)
 {
+    // 1200 with the default communication buffer, the largest threshold of
+    // the build if that is smaller.
+    const size_t raised = std::min<size_t>(1200, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
     FlowFixture f;
-    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), 1200) == NABTO_EC_OK); });
+    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), raised) == NABTO_EC_OK); });
     FlowFixture::Response r = f.startFlow();
     BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
     uint64_t port = FlowFixture::datagramPort(r);
@@ -911,17 +918,17 @@ BOOST_AUTO_TEST_CASE(flow_uses_the_fragment_threshold_set_before_it_was_created)
     std::vector<uint8_t> received;
     boost::asio::ip::udp::endpoint flowEndpoint;
     BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
-    std::vector<uint8_t> whole(1200, 0x07);
+    std::vector<uint8_t> whole(raised, 0x07);
     f.serviceSend(flowEndpoint, whole);
     BOOST_REQUIRE(f.waitForPayloadToClient(whole));
     BOOST_TEST(f.datagramsToClient().size() == 1u);
-    std::vector<uint8_t> split(1201, 0x08);
+    std::vector<uint8_t> split(raised + 1, 0x08);
     f.serviceSend(flowEndpoint, split);
     BOOST_REQUIRE(f.waitForPayloadToClient(split));
     auto datagrams = f.datagramsToClient();
     BOOST_TEST(datagrams.size() == 3u);
     for (auto& d : datagrams) {
-        BOOST_TEST(d.size() <= 1201u);
+        BOOST_TEST(d.size() <= raised + 1);
     }
 }
 

@@ -58,11 +58,25 @@ struct nc_coap_server_request;
 #define NM_UDP_TUNNEL_PACKET_OVERHEAD (1 + 8 + 1)
 
 /**
- * The largest fragment threshold, the largest one a connection can carry
- * with any port: 1425 bytes with the default communication buffer of 1500
- * bytes.
+ * No fragment threshold is larger than this, also in a build with a large
+ * communication buffer: A client receives at most 1447 bytes of datagram
+ * content, a dtls record has its own limit and a larger packet does not fit
+ * in a 1500 byte network packet either.
  */
-#define NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD (NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD - NM_UDP_TUNNEL_PACKET_OVERHEAD)
+#define NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT 1425
+
+/**
+ * The largest fragment threshold a connection can carry with any port in
+ * this build.
+ */
+#define NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD (NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD - NM_UDP_TUNNEL_PACKET_OVERHEAD)
+
+/**
+ * The largest fragment threshold which can be set: 1425 bytes with the
+ * default communication buffer of 1500 bytes, less with a smaller buffer and
+ * never more.
+ */
+#define NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD (NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD < NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT ? NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD : NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT)
 
 /**
  * The flows on the device, across all services and connections.

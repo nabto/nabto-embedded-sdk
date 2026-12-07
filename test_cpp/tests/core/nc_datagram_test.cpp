@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <boost/test/unit_test.hpp>
 
 #include <test_platform.hpp>
@@ -267,12 +268,15 @@ BOOST_AUTO_TEST_CASE(packet_size_is_raised_up_to_the_capacity)
         // A smaller size than the current one changes nothing.
         nc_datagram_raise_packet_size(&f.dc_, 100);
         BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == (size_t)(NC_DATAGRAM_DEFAULT_PACKET_SIZE - 2));
-        nc_datagram_raise_packet_size(&f.dc_, 1200);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == 1198u);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == 1197u);
+        // 1200 with the default communication buffer, the capacity of the
+        // build if that is smaller.
+        const size_t raised = std::min<size_t>(1200, capacity);
+        nc_datagram_raise_packet_size(&f.dc_, raised);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 2);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 64) == raised - 3);
         // The packet size never decreases.
-        nc_datagram_raise_packet_size(&f.dc_, 1100);
-        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == 1198u);
+        nc_datagram_raise_packet_size(&f.dc_, raised - 100);
+        BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == raised - 2);
         // It is capped by what the communication buffer holds.
         nc_datagram_raise_packet_size(&f.dc_, 100000);
         BOOST_TEST(nc_datagram_max_payload(&f.dc_, 1) == capacity - 2);

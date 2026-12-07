@@ -381,9 +381,10 @@ nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDat
  *
  * @param device [in]  The device instance.
  * @param bytes [in]   1 to 1425 bytes. 1425 is the largest value with the
- *                     default communication buffer of 1500 bytes, a build
- *                     with another NABTO_COMMUNICATION_BUFFER_LENGTH has
- *                     that length minus 75 as its largest value.
+ *                     default communication buffer of 1500 bytes. A build
+ *                     with a smaller NABTO_COMMUNICATION_BUFFER_LENGTH has
+ *                     that length minus 75 as its largest value, a build
+ *                     with a larger one still has 1425.
  * @retval NABTO_DEVICE_EC_OK if the threshold is set.
  * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if bytes is out of range, the
  *         threshold is not changed.

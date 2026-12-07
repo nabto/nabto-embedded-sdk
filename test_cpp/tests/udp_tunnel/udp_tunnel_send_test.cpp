@@ -244,22 +244,25 @@ BOOST_AUTO_TEST_CASE(default_fragment_threshold_is_1024_for_every_port_length)
 
 BOOST_AUTO_TEST_CASE(fragment_threshold_1200)
 {
+    // 1200 with the default communication buffer, the largest threshold of
+    // the build if that is smaller.
+    const size_t raised = std::min<size_t>(1200, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
     for (uint64_t port : {UINT64_C(1), UINT64_C(64)}) {
         BOOST_TEST_CONTEXT("port " << port)
         {
             SendFixture f;
-            f.threshold_ = 1200;
+            f.threshold_ = raised;
             uint64_t nextId = 0;
-            std::vector<uint8_t> whole = pattern(1200, 11);
-            std::vector<uint8_t> split = pattern(1201, 12);
+            std::vector<uint8_t> whole = pattern(raised, 11);
+            std::vector<uint8_t> split = pattern(raised + 1, 12);
             BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
             BOOST_TEST(f.sent_.size() == 1u);
             BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
             BOOST_TEST(f.sent_.size() == 3u);
             auto payloads = f.tunnelPayloads();
-            BOOST_TEST(payloads[0].size() == 1201u);
+            BOOST_TEST(payloads[0].size() == raised + 1);
             for (auto& p : payloads) {
-                BOOST_TEST(p.size() <= 1201u);
+                BOOST_TEST(p.size() <= raised + 1);
             }
             auto out = f.reassembled(2048);
             BOOST_REQUIRE(out.size() == 2u);
