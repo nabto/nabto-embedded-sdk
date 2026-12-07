@@ -154,7 +154,8 @@ BOOST_AUTO_TEST_CASE(ports_never_reused_after_close)
             nc_datagram_listener_remove(&l);
         }
     });
-    BOOST_TEST(ports.front() == (uint64_t)NC_DATAGRAM_FIRST_DYNAMIC_PORT);
+    // Ports 1 to 63 are reserved for listeners on fixed ports.
+    BOOST_TEST(ports.front() == 64u);
     for (size_t i = 1; i < ports.size(); i++) {
         BOOST_TEST(ports[i] == ports[i - 1] + 1);
     }

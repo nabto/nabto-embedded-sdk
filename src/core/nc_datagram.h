@@ -52,9 +52,10 @@ extern "C" {
 
 /**
  * Dynamic ports are allocated from a counter which starts here and only
- * increments. Port 0 is not used.
+ * increments. Port 0 is not used. Ports 1 to 63 are reserved for application
+ * listeners on fixed ports, they are the ports with a 1 byte varint62.
  */
-#define NC_DATAGRAM_FIRST_DYNAMIC_PORT 1
+#define NC_DATAGRAM_FIRST_DYNAMIC_PORT 64
 
 /**
  * The largest dynamic port. Ports are carried as uint32 in CoAP payloads.

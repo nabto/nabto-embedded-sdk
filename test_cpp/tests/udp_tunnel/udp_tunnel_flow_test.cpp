@@ -460,6 +460,19 @@ BOOST_AUTO_TEST_CASE(flow_forwards_both_ways)
     BOOST_TEST(f.waitForPayloadToClient(reply));
 }
 
+BOOST_AUTO_TEST_CASE(flows_get_dynamic_datagram_ports_from_64)
+{
+    // Ports 1 to 63 are reserved for listeners on fixed ports, so the flows
+    // of a connection get 64, 65 and so on.
+    FlowFixture f;
+    FlowFixture::Response r1 = f.startFlow();
+    BOOST_REQUIRE(r1.code == NABTO_COAP_CODE(2,01));
+    FlowFixture::Response r2 = f.startFlow();
+    BOOST_REQUIRE(r2.code == NABTO_COAP_CODE(2,01));
+    BOOST_TEST(FlowFixture::datagramPort(r1) == 64u);
+    BOOST_TEST(FlowFixture::datagramPort(r2) == 65u);
+}
+
 BOOST_AUTO_TEST_CASE(flow_forwards_only_packets_from_the_service)
 {
     // The flow socket is bound to the wildcard address of the platform,
