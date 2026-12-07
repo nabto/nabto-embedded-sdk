@@ -129,7 +129,10 @@ np_error_code nc_client_connection_handle_packet(struct np_platform* pl, struct 
 #if defined(NABTO_DEVICE_DTLS_CLIENT_ONLY)
     np_error_code ec = pl->dtlsC.handle_packet(conn->dtls, channelId, buffer, bufferSize);
 #else
-    np_error_code ec = pl->dtlsS.handle_packet(conn->pl, conn->dtls, conn->currentChannel.channelId, buffer, bufferSize);
+    // Pass the channel the packet came on. The DTLS module gives it back to
+    // nc_client_connection_handle_data, which moves the connection to that
+    // channel if the packet is newer application data.
+    np_error_code ec = pl->dtlsS.handle_packet(conn->pl, conn->dtls, channelId, buffer, bufferSize);
 #endif
     return ec;
 }
