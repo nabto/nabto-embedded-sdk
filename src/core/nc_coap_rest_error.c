@@ -14,6 +14,7 @@
 bool nc_coap_rest_error_decode_response(struct nabto_coap_client_response* response, struct nc_coap_rest_error* error)
 {
     uint16_t contentFormat = 0;
+    bool decoded = true;
     error->message = NULL;
     error->nabtoErrorCode = 0; // not a valid nabto error code
     error->coapResponseCode = nabto_coap_client_response_get_code(response);
@@ -30,9 +31,10 @@ bool nc_coap_rest_error_decode_response(struct nabto_coap_client_response* respo
                 CborValue cborCode;
                 CborValue message;
                 if (cbor_parser_init(payload, payloadLength, 0, &parser, &root) != CborNoError) {
-                    return false;
-                }
-                if (cbor_value_is_map(&root)) {
+                    // Fall through such that the message is still made well
+                    // defined below.
+                    decoded = false;
+                } else if (cbor_value_is_map(&root)) {
                     cbor_value_map_find_value(&root, "Error", &cborError);
                     if (cbor_value_is_map(&cborError)) {
                         cbor_value_map_find_value(&cborError, "Code", &cborCode);
@@ -63,7 +65,7 @@ bool nc_coap_rest_error_decode_response(struct nabto_coap_client_response* respo
     if (error->message == NULL) {
         error->message = nn_strdup("", np_allocator_get()); // make the message well defined.
     }
-    return true;
+    return decoded;
 }
 
 void nc_coap_rest_error_deinit(struct nc_coap_rest_error* error)
