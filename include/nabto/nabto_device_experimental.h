@@ -381,13 +381,20 @@ nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDat
  *
  * @param device [in]  The device instance.
  * @param bytes [in]   1 to 1423 bytes. 1423 is the largest value with the
- *                     default communication buffer of 1500 bytes. A build
- *                     with a smaller NABTO_COMMUNICATION_BUFFER_LENGTH has
- *                     that length minus 77 as its largest value, a build
- *                     with a larger one still has 1423.
+ *                     communication buffers of 1500 bytes of the standard
+ *                     platforms. The largest value is read from the
+ *                     platform of the device when the function is called:
+ *                     A platform with smaller communication buffers has
+ *                     their size minus 77 as its largest value (947 with
+ *                     buffers of 1024 bytes). A platform with larger
+ *                     buffers still has 1423. If the default of 1024 is
+ *                     above the largest value of the platform, the device
+ *                     fragments to what its connections can carry.
  * @retval NABTO_DEVICE_EC_OK if the threshold is set.
  * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if bytes is out of range, the
  *         threshold is not changed.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if no communication buffer could be
+ *         allocated to read its size, the threshold is not changed.
  */
 NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
 nabto_device_set_udp_tunnel_fragment_threshold(NabtoDevice* device, size_t bytes);

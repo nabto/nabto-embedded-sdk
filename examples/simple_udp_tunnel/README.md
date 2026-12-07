@@ -183,7 +183,9 @@ have to arrive. It only concerns what the device sends, the client has its
 own. A lower value gives smaller packets on the network, a higher value
 fragments fewer payloads but only works if the network path between the
 device and the client carries the larger packets. The largest value, 1423
-bytes, is for the default communication buffer of 1500 bytes.
+bytes, is for the communication buffers of 1500 bytes of the standard
+platforms. The device reads the largest value from its platform, so a
+platform with smaller buffers has a smaller one.
 
 Test options, used by the interop test of the client SDK and not needed
 otherwise:

@@ -587,7 +587,7 @@ BOOST_AUTO_TEST_CASE(packet_size_fits_a_dtls_record)
     // an 8 byte port, is accepted by the DTLS modules in both directions and
     // delivered unmodified. Udp tunnels are the only user which raises the
     // packet size, so no larger packet is sent.
-    const size_t largest = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD;
+    const size_t largest = nm_udp_tunnel_max_fragment_threshold(NABTO_COMMUNICATION_BUFFER_LENGTH) + NM_UDP_TUNNEL_PACKET_OVERHEAD;
     BOOST_TEST(largest <= capacity);
     auto tp = nabto::test::TestPlatform::create();
     nabto::test::DtlsPair pair(*tp);

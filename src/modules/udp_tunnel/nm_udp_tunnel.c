@@ -84,9 +84,34 @@ np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnel
     return NABTO_EC_OK;
 }
 
+size_t nm_udp_tunnel_max_fragment_threshold(size_t bufferSize)
+{
+    const size_t overhead = NC_DATAGRAM_BUFFER_OVERHEAD + NM_UDP_TUNNEL_PACKET_OVERHEAD;
+    if (bufferSize <= overhead) {
+        return 0;
+    }
+    size_t max = bufferSize - overhead;
+    if (max > NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT) {
+        max = NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT;
+    }
+    return max;
+}
+
 np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunnels, size_t fragmentThreshold)
 {
-    if (fragmentThreshold < 1 || fragmentThreshold > NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) {
+    if (fragmentThreshold < 1) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
+    // The capacity of a connection is what the buffers of the platform hold,
+    // which only a buffer can tell, as in the datagram layer.
+    struct np_platform* pl = tunnels->device->pl;
+    struct np_communication_buffer* buffer = pl->buf.allocate();
+    if (buffer == NULL) {
+        return NABTO_EC_OUT_OF_MEMORY;
+    }
+    size_t bufferSize = pl->buf.size(buffer);
+    pl->buf.free(buffer);
+    if (fragmentThreshold > nm_udp_tunnel_max_fragment_threshold(bufferSize)) {
         return NABTO_EC_INVALID_ARGUMENT;
     }
     tunnels->fragmentThreshold = fragmentThreshold;

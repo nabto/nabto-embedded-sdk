@@ -8,6 +8,7 @@
 #include <core/nc_device.h>
 #include <core/nc_packet.h>
 #include <core/nc_protocol_defines.h>
+#include <modules/communication_buffer/nm_communication_buffer.h>
 #include <modules/udp_tunnel/nm_udp_tunnel.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_codec.h>
 #include <modules/udp_tunnel/nm_udp_tunnel_coap.h>
@@ -307,6 +308,15 @@ class FlowFixture {
     }
 
     struct nm_udp_tunnels* tunnels() { return &tunnels_; }
+
+    struct np_platform* platform() { return pl_; }
+
+    np_error_code setFragmentThreshold(size_t threshold)
+    {
+        np_error_code ec = NABTO_EC_OK;
+        run([&]() { ec = nm_udp_tunnels_set_fragment_threshold(&tunnels_, threshold); });
+        return ec;
+    }
 
     size_t flowCount()
     {
@@ -896,43 +906,95 @@ BOOST_AUTO_TEST_CASE(api_max_datagram_size_is_validated)
     nabto_device_free(device);
 }
 
+namespace {
+/**
+ * The largest fragment threshold with the communication buffers of this
+ * build, which the standard buffer module of the platforms uses.
+ */
+const size_t buildMaxThreshold = nm_udp_tunnel_max_fragment_threshold(NABTO_COMMUNICATION_BUFFER_LENGTH);
+
+uint16_t bufferOf1024Bytes(struct np_communication_buffer* buf)
+{
+    (void)buf;
+    return 1024;
+}
+
+struct np_communication_buffer* noBuffer(void)
+{
+    return NULL;
+}
+}
+
+BOOST_AUTO_TEST_CASE(max_fragment_threshold_follows_the_buffer_size)
+{
+    // The buffer minus the datagram overhead with an 8 byte port, never more
+    // than the limit, which keeps it below what a client receives and a dtls
+    // record holds.
+    BOOST_TEST(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT == 1423);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(1500) == 1423u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(1501) == 1423u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(4096) == 1423u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(1499) == 1422u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(1024) == 947u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(NC_DATAGRAM_BUFFER_OVERHEAD + 13) == 1u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(NC_DATAGRAM_BUFFER_OVERHEAD + 12) == 0u);
+    BOOST_TEST(nm_udp_tunnel_max_fragment_threshold(0) == 0u);
+}
+
 BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_validated)
 {
-    // With the default communication buffer the largest threshold fills the
-    // buffer minus the datagram overhead with an 8 byte port.
-#if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD == 1423);
+    FlowFixture f;
+    BOOST_TEST(f.setFragmentThreshold(0) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(f.setFragmentThreshold(buildMaxThreshold + 1) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == (size_t)NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD);
+    BOOST_TEST(f.setFragmentThreshold(1) == NABTO_EC_OK);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == 1u);
+    BOOST_TEST(f.setFragmentThreshold(buildMaxThreshold) == NABTO_EC_OK);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == buildMaxThreshold);
+#if NABTO_COMMUNICATION_BUFFER_LENGTH >= 1500
+    // The default platform has buffers of 1500 bytes or more.
+    BOOST_TEST(f.setFragmentThreshold(1423) == NABTO_EC_OK);
+    BOOST_TEST(f.setFragmentThreshold(1424) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == 1423u);
 #endif
-    // In every build it fits in the buffer and is never above the limit,
-    // which keeps it below what a client receives and a dtls record holds.
-    BOOST_TEST(NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT == 1423);
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD <= NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT);
-    BOOST_TEST(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 12 <= NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD);
-    struct nm_udp_tunnels tunnels;
-    memset(&tunnels, 0, sizeof(tunnels));
-    tunnels.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
-    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, 0) == NABTO_EC_INVALID_ARGUMENT);
-    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1) == NABTO_EC_INVALID_ARGUMENT);
-    BOOST_TEST(tunnels.fragmentThreshold == (size_t)NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD);
-    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, 1) == NABTO_EC_OK);
-    BOOST_TEST(tunnels.fragmentThreshold == 1u);
-    BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(&tunnels, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) == NABTO_EC_OK);
-    BOOST_TEST(tunnels.fragmentThreshold == (size_t)NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
+}
+
+BOOST_AUTO_TEST_CASE(fragment_threshold_setting_is_bound_by_the_buffers_of_the_platform)
+{
+    // The buffer module is a platform interface, a platform may supply
+    // smaller buffers than NABTO_COMMUNICATION_BUFFER_LENGTH.
+    FlowFixture f;
+    uint16_t (*realBufferSize)(struct np_communication_buffer*) = f.platform()->buf.size;
+    f.platform()->buf.size = &bufferOf1024Bytes;
+    BOOST_TEST(f.setFragmentThreshold(947) == NABTO_EC_OK);
+    BOOST_TEST(f.setFragmentThreshold(948) == NABTO_EC_INVALID_ARGUMENT);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == 947u);
+    f.platform()->buf.size = realBufferSize;
+}
+
+BOOST_AUTO_TEST_CASE(fragment_threshold_setting_without_a_buffer_changes_nothing)
+{
+    FlowFixture f;
+    struct np_communication_buffer* (*realAllocate)(void) = f.platform()->buf.allocate;
+    f.platform()->buf.allocate = &noBuffer;
+    BOOST_TEST(f.setFragmentThreshold(500) == NABTO_EC_OUT_OF_MEMORY);
+    BOOST_TEST(f.tunnels()->fragmentThreshold == (size_t)NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD);
+    f.platform()->buf.allocate = realAllocate;
 }
 
 BOOST_AUTO_TEST_CASE(flow_uses_the_fragment_threshold_set_before_it_was_created)
 {
     // 1200 with the default communication buffer, the largest threshold of
     // the build if that is smaller.
-    const size_t raised = std::min<size_t>(1200, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
+    const size_t raised = std::min<size_t>(1200, buildMaxThreshold);
     FlowFixture f;
-    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), raised) == NABTO_EC_OK); });
+    BOOST_TEST(f.setFragmentThreshold(raised) == NABTO_EC_OK);
     FlowFixture::Response r = f.startFlow();
     BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
     uint64_t port = FlowFixture::datagramPort(r);
 
     // A later change applies to new flows only.
-    f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_fragment_threshold(f.tunnels(), 500) == NABTO_EC_OK); });
+    BOOST_TEST(f.setFragmentThreshold(500) == NABTO_EC_OK);
 
     f.fromClient(port, std::vector<uint8_t>(3, 0x01));
     std::vector<uint8_t> received;
@@ -958,13 +1020,13 @@ BOOST_AUTO_TEST_CASE(api_fragment_threshold_is_validated)
     BOOST_REQUIRE(device != NULL);
     BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1024u);
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 0) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
-    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, buildMaxThreshold + 1) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1024u);
-    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, buildMaxThreshold) == NABTO_DEVICE_EC_OK);
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1) == NABTO_DEVICE_EC_OK);
     BOOST_TEST(((struct nabto_device_context*)device)->udpTunnels.fragmentThreshold == 1u);
-#if NABTO_COMMUNICATION_BUFFER_LENGTH == 1500
-    // The values of the documentation with the default buffer.
+#if NABTO_COMMUNICATION_BUFFER_LENGTH >= 1500
+    // The values of the documentation with buffers of 1500 bytes or more.
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1424) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
     BOOST_TEST(nabto_device_set_udp_tunnel_fragment_threshold(device, 1423) == NABTO_DEVICE_EC_OK);
 #endif

@@ -6,7 +6,6 @@
 #include <core/nc_client_connection.h>
 #include <core/nc_connection_event.h>
 #include <core/nc_datagram.h>
-#include <modules/communication_buffer/nm_communication_buffer.h>
 #include <platform/interfaces/np_udp.h>
 #include <platform/np_completion_event.h>
 #include <platform/np_platform.h>
@@ -64,19 +63,6 @@ struct nc_coap_server_request;
  * in a 1500 byte network packet either.
  */
 #define NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT 1423
-
-/**
- * The largest fragment threshold a connection can carry with any port in
- * this build.
- */
-#define NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD (NABTO_COMMUNICATION_BUFFER_LENGTH - NC_DATAGRAM_BUFFER_OVERHEAD - NM_UDP_TUNNEL_PACKET_OVERHEAD)
-
-/**
- * The largest fragment threshold which can be set: 1423 bytes with the
- * default communication buffer of 1500 bytes, less with a smaller buffer and
- * never more.
- */
-#define NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD (NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD < NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT ? NM_UDP_TUNNEL_BUFFER_FRAGMENT_THRESHOLD : NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT)
 
 /**
  * The flows on the device, across all services and connections.
@@ -262,12 +248,31 @@ np_error_code nm_udp_tunnels_set_idle_timeout(struct nm_udp_tunnels* tunnels, ui
 np_error_code nm_udp_tunnels_set_max_datagram_size(struct nm_udp_tunnels* tunnels, size_t maxDatagramSize);
 
 /**
- * Set the fragment threshold of flows created from now on, 1 to
- * NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD bytes, see
- * NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD.
+ * The largest fragment threshold a connection can carry with any port if the
+ * communication buffers of the platform hold bufferSize bytes, never more
+ * than NM_UDP_TUNNEL_FRAGMENT_THRESHOLD_LIMIT: 1423 bytes with buffers of
+ * 1500 bytes or more and 947 bytes with buffers of 1024 bytes. 0 if the
+ * buffers are too small for any threshold.
+ */
+size_t nm_udp_tunnel_max_fragment_threshold(size_t bufferSize);
+
+/**
+ * Set the fragment threshold of flows created from now on, see
+ * NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD. The value is 1 to what the
+ * communication buffers of the platform of the device can carry, see
+ * nm_udp_tunnel_max_fragment_threshold. The buffer size is read from the
+ * platform at each call: The buffer module is a platform interface and need
+ * not use NABTO_COMMUNICATION_BUFFER_LENGTH.
  *
+ * The default threshold is not checked against the platform. If a platform
+ * has buffers too small for it, a flow fragments to what its connection can
+ * carry, as with any threshold above the capacity of a connection.
+ *
+ * @retval NABTO_EC_OK  The threshold is set.
  * @retval NABTO_EC_INVALID_ARGUMENT  The value is out of range, nothing is
  *         changed.
+ * @retval NABTO_EC_OUT_OF_MEMORY  No communication buffer could be allocated
+ *         to read its size, nothing is changed.
  */
 np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunnels, size_t fragmentThreshold);
 

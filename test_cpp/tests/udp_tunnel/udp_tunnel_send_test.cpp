@@ -23,6 +23,12 @@ namespace {
 nabto::test::TestOwner testOwner;
 
 /**
+ * The largest fragment threshold with the communication buffers of this
+ * build, which the standard buffer module of the test platform uses.
+ */
+const size_t buildMaxThreshold = nm_udp_tunnel_max_fragment_threshold(NABTO_COMMUNICATION_BUFFER_LENGTH);
+
+/**
  * Most tests send with the default fragment threshold of 1024 and expect its
  * fragment sizes, which needs a connection which can carry it with any port.
  */
@@ -264,7 +270,7 @@ BOOST_AUTO_TEST_CASE(fragment_threshold_1200)
 {
     // 1200 with the default communication buffer, the largest threshold of
     // the build if that is smaller.
-    const size_t raised = std::min<size_t>(1200, NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD);
+    const size_t raised = std::min<size_t>(1200, buildMaxThreshold);
     for (uint64_t port : {UINT64_C(1), UINT64_C(64)}) {
         BOOST_TEST_CONTEXT("port " << port)
         {
@@ -297,14 +303,14 @@ BOOST_AUTO_TEST_CASE(largest_fragment_threshold_with_an_8_byte_port)
     // byte experimental type, 8 byte port, 1 byte flags and the payload.
     BOOST_TEST(NM_UDP_TUNNEL_PACKET_OVERHEAD == 12);
     SendFixture f;
-    f.threshold_ = NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD;
+    f.threshold_ = buildMaxThreshold;
     uint64_t nextId = 0;
     uint64_t port = UINT64_C(1) << 30;
-    std::vector<uint8_t> whole = pattern(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD, 13);
-    std::vector<uint8_t> split = pattern(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + 1, 14);
+    std::vector<uint8_t> whole = pattern(buildMaxThreshold, 13);
+    std::vector<uint8_t> split = pattern(buildMaxThreshold + 1, 14);
     BOOST_TEST(f.sendBytes(port, &nextId, 2048, whole) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_REQUIRE(f.sent_.size() == 1u);
-    BOOST_TEST(f.sent_[0].size() == (size_t)(NM_UDP_TUNNEL_MAX_FRAGMENT_THRESHOLD + NM_UDP_TUNNEL_PACKET_OVERHEAD));
+    BOOST_TEST(f.sent_[0].size() == buildMaxThreshold + NM_UDP_TUNNEL_PACKET_OVERHEAD);
     BOOST_TEST(f.sendBytes(port, &nextId, 2048, split) == NM_UDP_TUNNEL_SEND_OK);
     BOOST_TEST(f.sent_.size() == 3u);
     auto out = f.reassembled(2048);
