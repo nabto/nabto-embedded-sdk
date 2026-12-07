@@ -13,15 +13,16 @@
 /**
  * A datagram packet which has been given to the sender. The slot is owned by
  * the send until its completion event is resolved. The buffer is allocated
- * with the slot, for the packet size of the connection when the slot was
- * made.
+ * with the slot, right after it, for the packet size of the connection when
+ * the slot was made. It is a pointer and not a flexible array member, which
+ * MSVC warns about.
  */
 struct nc_datagram_send {
     struct np_dtls_send_context ctx;
     struct nc_datagram_connection* dc;
     struct nc_datagram_send* nextFree;
     size_t bufferSize;
-    uint8_t buffer[];
+    uint8_t* buffer;
 };
 
 static void datagram_sent(const np_error_code ec, void* userData);
@@ -244,6 +245,7 @@ np_error_code get_send(struct nc_datagram_connection* dc, size_t packetLength, s
         return ec;
     }
     send->dc = dc;
+    send->buffer = (uint8_t*)(send + 1);
     send->bufferSize = bufferSize;
     *out = send;
     return NABTO_EC_OK;
