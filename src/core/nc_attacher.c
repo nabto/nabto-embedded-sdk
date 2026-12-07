@@ -764,21 +764,75 @@ void coap_attach_failed(struct nc_attach_context* ctx)
     }
 }
 
+static void normalize_ip(const struct np_ip_address* in, struct np_ip_address* out)
+{
+    if (np_ip_is_v4_mapped(in)) {
+        np_ip_convert_v4_mapped_to_v4(in, out);
+    } else {
+        *out = *in;
+    }
+}
+
+// Compare endpoints, treating an IPv4 address and its IPv4-mapped IPv6 form
+// as equal: a packet sent to an IPv4 address from a dual stack socket is
+// received from the mapped address.
+static bool endpoints_equal(const struct np_udp_endpoint* a, const struct np_udp_endpoint* b)
+{
+    if (a->port != b->port) {
+        return false;
+    }
+    struct np_ip_address ipA;
+    struct np_ip_address ipB;
+    normalize_ip(&a->ip, &ipA);
+    normalize_ip(&b->ip, &ipB);
+    if (ipA.type != ipB.type) {
+        return false;
+    }
+    if (ipA.type == NABTO_IPV4) {
+        return memcmp(ipA.ip.v4, ipB.ip.v4, sizeof(ipA.ip.v4)) == 0;
+    }
+    return memcmp(ipA.ip.v6, ipB.ip.v6, sizeof(ipA.ip.v6)) == 0;
+}
+
+static bool is_initial_packet_endpoint(struct nc_attach_context* ctx, const struct np_udp_endpoint* ep)
+{
+    for (size_t i = 0; i < ctx->initialPacket.endpointsSize; i++) {
+        if (endpoints_equal(&ctx->initialPacket.endpoints[i], ep)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void nc_attacher_handle_dtls_packet(struct nc_attach_context* ctx, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize)
 {
     struct np_platform* pl = ctx->pl;
     if (!ctx->dtls) {
         return;
     }
-    // handle_packet can currently not fail, so checking its return
-    // value is futile. It will trigger responses to be sent, so we
-    // must set hasActiveEp before calling. if handle_packet becomes
-    // able to fail, hasActiveEp must either be reset after
-    // handle_packet, or the connection will be allowed to die and we
-    // will retry.
     if (!ctx->hasActiveEp) {
+        // Only adopt an endpoint the initial packet was actually sent to.
+        // Otherwise anyone who gets a datagram to the device first while
+        // attaching becomes the endpoint the handshake goes to, and the
+        // attach attempt fails (sc-4802).
+        if (!is_initial_packet_endpoint(ctx, ep)) {
+            NABTO_LOG_TRACE(LOG, "Ignoring attach DTLS packet from unexpected endpoint %s:%d",
+                            np_ip_address_to_string(&ep->ip), ep->port);
+            return;
+        }
+        // handle_packet can currently not fail, so checking its
+        // return value is futile. It will trigger responses to be sent,
+        // so we must set hasActiveEp before calling, or the responses
+        // would go to every initial endpoint instead of only the one
+        // which answered. if handle_packet becomes able to fail,
+        // hasActiveEp must either be reset after handle_packet, or the
+        // connection will be allowed to die and we will retry.
         ctx->activeEp = *ep;
         ctx->hasActiveEp = true;
+    } else if (!endpoints_equal(&ctx->activeEp, ep)) {
+        NABTO_LOG_TRACE(LOG, "Ignoring attach DTLS packet from unexpected endpoint %s:%d",
+                        np_ip_address_to_string(&ep->ip), ep->port);
+        return;
     }
     pl->dtlsC.handle_packet(ctx->dtls, 0, buffer, (uint16_t)bufferSize);
 }
