@@ -137,11 +137,12 @@ register that fingerprint for the device:
 
 It prints `Attached to the basestation` when it is attached. If the
 basestation does not know the fingerprint, it says so instead. The client
-then connects with the server key of an app of the product and the server
-connect token `demosct`:
+then connects with the server connect token `demosct`. A remote connection
+needs either a server connect token or the server key of an app of the
+product, the token is enough here:
 
 ```
-"$CLIENT_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_client" --productid <product id> --deviceid <device id> --serverkey <server key> --sct demosct --service echo --local-port 4101
+"$CLIENT_BUILD/examples/simple_udp_tunnel/simple_udp_tunnel_client" --productid <product id> --deviceid <device id> --sct demosct --service echo --local-port 4101
 ```
 
 ## Options
