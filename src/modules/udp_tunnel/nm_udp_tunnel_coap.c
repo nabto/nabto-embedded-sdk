@@ -26,6 +26,7 @@ static void delete_flow(struct nc_coap_server_request* request, void* data);
 
 static bool check_service_access(struct nc_coap_server_request* request, struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, const char* action, np_authorization_request_callback cb);
 static bool read_max_datagram_size(struct nc_coap_server_request* request, size_t* maxDatagramSize);
+static bool skip_value(CborValue* value);
 static bool respond_cbor(struct nc_coap_server_request* request, uint16_t code, size_t (*encode)(void* data, uint8_t* buffer, size_t bufferSize), void* data);
 static void respond_error(struct nc_coap_server_request* request, uint16_t code);
 
@@ -366,10 +367,12 @@ bool nm_udp_tunnel_coap_parse_flow_request(const uint8_t* payload, size_t payloa
         !cbor_value_is_map(&map)) {
         return false;
     }
-    // The body is one whole map and nothing else. The lookup below stops at
-    // the key and would not see a map which ends too early.
+    // The body is one whole map and nothing else, and it nests few
+    // containers. The lookup below stops at the key and would not see a map
+    // which ends too early, and the parser calls itself for every
+    // container nested in a member before the key.
     end = map;
-    if (cbor_value_advance(&end) != CborNoError || cbor_value_get_next_byte(&end) != payload + payloadLength) {
+    if (!skip_value(&end) || cbor_value_get_next_byte(&end) != payload + payloadLength) {
         return false;
     }
     if (cbor_value_map_find_value(&map, "MaxDatagramSize", &value) != CborNoError ||
@@ -382,6 +385,45 @@ bool nm_udp_tunnel_coap_parse_flow_request(const uint8_t* payload, size_t payloa
         v = NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE;
     }
     *maxDatagramSize = (size_t)v;
+    return true;
+}
+
+/**
+ * Advance past a value in which at most
+ * NM_UDP_TUNNEL_MAX_FLOW_REQUEST_NESTING containers are nested, the value
+ * itself included. The containers are walked with an array of iterators,
+ * the parser is only asked to advance past values which are not
+ * containers, which it does without calling itself.
+ */
+bool skip_value(CborValue* value)
+{
+    if (!cbor_value_is_container(value)) {
+        return cbor_value_advance(value) == CborNoError;
+    }
+    // nested[i] iterates a container in nested[i - 1], nested[0] iterates
+    // the value.
+    CborValue nested[NM_UDP_TUNNEL_MAX_FLOW_REQUEST_NESTING];
+    size_t depth = 1;
+    if (cbor_value_enter_container(value, &nested[0]) != CborNoError) {
+        return false;
+    }
+    while (depth > 0) {
+        CborValue* it = &nested[depth - 1];
+        if (cbor_value_at_end(it)) {
+            CborValue* parent = depth == 1 ? value : &nested[depth - 2];
+            if (cbor_value_leave_container(parent, it) != CborNoError) {
+                return false;
+            }
+            depth--;
+        } else if (cbor_value_is_container(it)) {
+            if (depth == NM_UDP_TUNNEL_MAX_FLOW_REQUEST_NESTING || cbor_value_enter_container(it, &nested[depth]) != CborNoError) {
+                return false;
+            }
+            depth++;
+        } else if (cbor_value_advance(it) != CborNoError) {
+            return false;
+        }
+    }
     return true;
 }
 

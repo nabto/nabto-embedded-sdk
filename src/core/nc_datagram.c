@@ -176,6 +176,9 @@ np_error_code nc_datagram_send(struct nc_datagram_connection* dc, uint64_t port,
     if (dc->closed) {
         return NABTO_EC_INVALID_STATE;
     }
+    if (port == 0 || port > NC_DATAGRAM_MAX_PORT) {
+        return NABTO_EC_INVALID_ARGUMENT;
+    }
     if (payloadLength > nc_datagram_max_payload(dc, port)) {
         return NABTO_EC_INVALID_ARGUMENT;
     }

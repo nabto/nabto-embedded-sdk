@@ -665,6 +665,37 @@ BOOST_AUTO_TEST_CASE(flow_without_a_free_udp_port_is_429)
     BOOST_TEST(f.flowCount() == 0u);
 }
 
+BOOST_AUTO_TEST_CASE(flow_request_is_parsed_with_a_nesting_bound)
+{
+    // Unknown members are allowed, but a request within the size bound can
+    // nest more than 100 containers and the parser goes one call deeper for
+    // each. At most 4 containers are nested, the map of the request
+    // included.
+    size_t maxDatagramSize = 0;
+    auto requestWithNesting = [](size_t arrays, bool first) {
+        nlohmann::json nested = 1;
+        for (size_t i = 0; i < arrays; i++) {
+            nested = nlohmann::json::array({nested});
+        }
+        nlohmann::json body;
+        // The members of a json object are sorted, so the name decides
+        // whether the nested member is before MaxDatagramSize.
+        body[first ? "A" : "Z"] = nested;
+        body["MaxDatagramSize"] = 1000;
+        return nlohmann::json::to_cbor(body);
+    };
+    for (bool first : {true, false}) {
+        std::vector<uint8_t> allowed = requestWithNesting(3, first);
+        BOOST_TEST(nm_udp_tunnel_coap_parse_flow_request(allowed.data(), allowed.size(), &maxDatagramSize));
+        BOOST_TEST(maxDatagramSize == 1000u);
+        std::vector<uint8_t> tooDeep = requestWithNesting(4, first);
+        BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(tooDeep.data(), tooDeep.size(), &maxDatagramSize));
+        std::vector<uint8_t> deepest = requestWithNesting(100, first);
+        BOOST_REQUIRE(deepest.size() <= 128u);
+        BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(deepest.data(), deepest.size(), &maxDatagramSize));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(flow_request_is_parsed_with_a_size_bound)
 {
     // The request is parsed before the client is authorized and the cbor

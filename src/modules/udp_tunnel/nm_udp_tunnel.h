@@ -78,11 +78,14 @@ struct nc_coap_server_request;
 /**
  * The largest body of a flow creation request which is parsed, a request
  * with MaxDatagramSize takes 21 to 25 bytes. The request is parsed before
- * the client is authorized and the cbor parser calls itself for every nested
- * container, so the bound also limits the stack a client can make the
- * device use.
+ * the client is authorized, so both what is parsed and the stack it takes
+ * are bounded: the cbor parser calls itself for a container nested in
+ * another, and 128 bytes can nest more than 100. At most
+ * NM_UDP_TUNNEL_MAX_FLOW_REQUEST_NESTING containers are nested, the map of
+ * the request included.
  */
 #define NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE 128
+#define NM_UDP_TUNNEL_MAX_FLOW_REQUEST_NESTING 4
 
 #define NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS 120000
 

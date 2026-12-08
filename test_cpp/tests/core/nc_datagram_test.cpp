@@ -428,6 +428,24 @@ BOOST_AUTO_TEST_CASE(oversize_send_fails_without_truncation)
     BOOST_TEST(f.sent_[0] == packet(1, max));
 }
 
+BOOST_AUTO_TEST_CASE(send_to_a_port_which_is_no_port_fails)
+{
+    // Port 0 is reserved and a port is a varint62: a larger value would be
+    // sent as another port.
+    DatagramFixture f;
+    std::vector<uint8_t> payload = pattern(10);
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, 0, payload.data(), payload.size()) == NABTO_EC_INVALID_ARGUMENT);
+        BOOST_TEST(nc_datagram_send(&f.dc_, (uint64_t)1 << 62, payload.data(), payload.size()) == NABTO_EC_INVALID_ARGUMENT);
+        BOOST_TEST(nc_datagram_send(&f.dc_, UINT64_MAX, payload.data(), payload.size()) == NABTO_EC_INVALID_ARGUMENT);
+    });
+    BOOST_TEST(f.sent_.empty());
+    f.run([&]() {
+        BOOST_TEST(nc_datagram_send(&f.dc_, ((uint64_t)1 << 62) - 1, payload.data(), payload.size()) == NABTO_EC_OK);
+    });
+    BOOST_TEST(f.sent_.size() == 1u);
+}
+
 BOOST_AUTO_TEST_CASE(full_send_queue_drops)
 {
     DatagramFixture f;

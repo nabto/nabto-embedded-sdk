@@ -78,6 +78,11 @@ extern "C" {
  */
 #define NC_DATAGRAM_MAX_DYNAMIC_PORT UINT64_C(0xFFFFFFFF)
 
+/**
+ * A port is a varint62 and port 0 is reserved.
+ */
+#define NC_DATAGRAM_MAX_PORT ((UINT64_C(1) << 62) - 1)
+
 struct nc_datagram_connection;
 
 /**
