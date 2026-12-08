@@ -18,9 +18,7 @@ jobs:
   # These builds are also done by build_and_test.yml, so here they only run
   # where the artifacts are needed.
   build:
-    # TEMPORARY: datagram-poc is listed to get the windows and macos binaries of
-    # the branch before a release. Remove it before the branch is merged.
-    if: github.event_name == 'release' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/datagram-poc'
+    if: github.event_name == 'release' || github.ref == 'refs/heads/master'
     strategy:
       matrix:
         os: [windows-2022, macos-15]
