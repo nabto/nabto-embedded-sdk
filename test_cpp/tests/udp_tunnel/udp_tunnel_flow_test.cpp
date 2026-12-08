@@ -709,6 +709,20 @@ BOOST_AUTO_TEST_CASE(flow_request_is_parsed_with_a_size_bound)
     nested.insert(nested.end(), rest.begin(), rest.end());
     BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(nested.data(), nested.size(), &maxDatagramSize));
 
+    // The body is one whole map and nothing else: A map which says two
+    // pairs and ends after MaxDatagramSize is not a request, and neither is
+    // a map with a byte after it.
+    body.erase("Other");
+    request = nlohmann::json::to_cbor(body);
+    BOOST_REQUIRE(request[0] == 0xa1);
+    std::vector<uint8_t> truncated = request;
+    truncated[0] = 0xa2;
+    BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(truncated.data(), truncated.size(), &maxDatagramSize));
+    std::vector<uint8_t> trailing = request;
+    trailing.push_back(0x00);
+    BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(trailing.data(), trailing.size(), &maxDatagramSize));
+    BOOST_TEST(nm_udp_tunnel_coap_parse_flow_request(request.data(), request.size(), &maxDatagramSize));
+
     // Not a map, no MaxDatagramSize, not a number, no payload.
     for (const nlohmann::json& bad : { nlohmann::json(42), nlohmann::json::array({ 1 }), nlohmann::json({ { "Other", 1 } }), nlohmann::json({ { "MaxDatagramSize", "1" } }) }) {
         request = nlohmann::json::to_cbor(bad);

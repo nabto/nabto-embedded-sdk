@@ -134,9 +134,10 @@ void nm_udp_tunnel_reassembler_handle(struct nm_udp_tunnel_reassembler* r, const
         }
         return;
     }
-    if (packet.fragmentCount < 2) {
-        // A count below 2 is another fragmentCount than the earlier
-        // fragments of an active reassembly, so that one is dropped too.
+    if (packet.fragmentCount < 2 || packet.fragmentIndex >= packet.fragmentCount) {
+        // An invalid fragment takes no slot, so it cannot evict the
+        // reassembly of another datagramId. It is a protocol error for its
+        // own datagramId: An active reassembly of that id is dropped.
         for (size_t i = 0; i < NM_UDP_TUNNEL_MAX_REASSEMBLIES; i++) {
             struct nm_udp_tunnel_reassembly* a = &r->reassemblies[i];
             if (a->active && a->datagramId == packet.datagramId) {

@@ -4,9 +4,11 @@
 
 #include <nlohmann/json.hpp>
 
-#include <fstream>
 #include <string>
 #include <vector>
+
+extern const unsigned char nabtoTestUdpTunnelFragmentsJson[];
+extern const size_t nabtoTestUdpTunnelFragmentsJsonSize;
 
 namespace {
 
@@ -21,9 +23,8 @@ std::vector<uint8_t> fromHex(const std::string& hex)
 
 nlohmann::json loadVectors()
 {
-    std::ifstream f(NABTO_TEST_VECTORS_DIR "/udp_tunnel_fragments.json");
-    BOOST_REQUIRE(f.good());
-    return nlohmann::json::parse(f);
+    // test-vectors/udp_tunnel_fragments.json, compiled into the test.
+    return nlohmann::json::parse(nabtoTestUdpTunnelFragmentsJson, nabtoTestUdpTunnelFragmentsJson + nabtoTestUdpTunnelFragmentsJsonSize);
 }
 
 struct Encoded {
@@ -224,6 +225,29 @@ BOOST_AUTO_TEST_CASE(reassembly_oldest_of_5_evicted)
     BOOST_TEST(r.delivered_.empty());
     r.handle(fragment(5, 1, 2, 5, 5), 10);
     BOOST_TEST(r.delivered_.size() == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(invalid_fragment_does_not_evict_a_reassembly)
+{
+    // All four slots are in use. A fragment of a new datagramId whose index
+    // is not below its count is invalid, it takes no slot.
+    Receiver r(2048);
+    for (uint8_t id = 1; id <= 4; id++) {
+        r.handle(fragment(id, 0, 2, 10, id), id);
+    }
+    r.handle(fragment(9, 2, 2, 10, 9), 5);
+    r.handle(fragment(9, 7, 3, 10, 9), 5);
+    BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 4u);
+    for (uint8_t id = 1; id <= 4; id++) {
+        r.handle(fragment(id, 1, 2, 5, id), 6);
+    }
+    BOOST_TEST(r.delivered_.size() == 4u);
+    // For the datagramId of a reassembly it still drops that reassembly.
+    r.handle(fragment(1, 0, 2, 10, 1), 7);
+    r.handle(fragment(1, 2, 2, 10, 1), 7);
+    BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 0u);
+    r.handle(fragment(1, 1, 2, 5, 1), 7);
+    BOOST_TEST(r.delivered_.size() == 4u);
 }
 
 BOOST_AUTO_TEST_CASE(reassembly_memory_is_bounded_by_max_datagram_size)

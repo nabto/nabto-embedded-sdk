@@ -359,11 +359,20 @@ bool nm_udp_tunnel_coap_parse_flow_request(const uint8_t* payload, size_t payloa
     }
     CborParser parser;
     CborValue map;
+    CborValue end;
     CborValue value;
     uint64_t v = 0;
     if (cbor_parser_init(payload, payloadLength, 0, &parser, &map) != CborNoError ||
-        !cbor_value_is_map(&map) ||
-        cbor_value_map_find_value(&map, "MaxDatagramSize", &value) != CborNoError ||
+        !cbor_value_is_map(&map)) {
+        return false;
+    }
+    // The body is one whole map and nothing else. The lookup below stops at
+    // the key and would not see a map which ends too early.
+    end = map;
+    if (cbor_value_advance(&end) != CborNoError || cbor_value_get_next_byte(&end) != payload + payloadLength) {
+        return false;
+    }
+    if (cbor_value_map_find_value(&map, "MaxDatagramSize", &value) != CborNoError ||
         !cbor_value_is_unsigned_integer(&value) ||
         cbor_value_get_uint64(&value, &v) != CborNoError ||
         v > UINT32_MAX) {

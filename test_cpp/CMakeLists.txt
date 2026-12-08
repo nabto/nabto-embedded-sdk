@@ -131,7 +131,24 @@ if (NABTO_DEVICE_OPENSSL)
 endif()
 
 target_include_directories(embedded_unit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(embedded_unit_test PRIVATE NABTO_TEST_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../test-vectors")
+# The test vectors are compiled into the test, so an installed test runs
+# without the source tree, for example on a target.
+set(test_vectors_json "${CMAKE_CURRENT_SOURCE_DIR}/../test-vectors/udp_tunnel_fragments.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${test_vectors_json}")
+file(READ "${test_vectors_json}" test_vectors_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," test_vectors_bytes "${test_vectors_hex}")
+string(REGEX REPLACE "(................................................................................)" "\\1\n" test_vectors_bytes "${test_vectors_bytes}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/udp_tunnel_fragments_json.cpp" CONTENT
+"// Generated from test-vectors/udp_tunnel_fragments.json
+#include <cstddef>
+extern const unsigned char nabtoTestUdpTunnelFragmentsJson[];
+extern const size_t nabtoTestUdpTunnelFragmentsJsonSize;
+const unsigned char nabtoTestUdpTunnelFragmentsJson[] = {
+@test_vectors_bytes@
+};
+const size_t nabtoTestUdpTunnelFragmentsJsonSize = sizeof(nabtoTestUdpTunnelFragmentsJson);
+" @ONLY)
+target_sources(embedded_unit_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/udp_tunnel_fragments_json.cpp")
 target_include_directories(embedded_unit_test PRIVATE platform)
 target_include_directories(embedded_unit_test PRIVATE "../nabto-common/components")
 
