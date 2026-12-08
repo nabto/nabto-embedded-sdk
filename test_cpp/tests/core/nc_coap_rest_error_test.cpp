@@ -59,5 +59,40 @@ BOOST_AUTO_TEST_CASE(cbor_error_code_and_message)
     nabto_coap_client_test_response_free(response);
 }
 
+BOOST_AUTO_TEST_CASE(cbor_content_format_invalid_payload)
+{
+    // A payload which tinycbor rejects already in cbor_parser_init.
+    const uint8_t payload[] = { 0xff };
+    struct nabto_coap_client_response* response = nabto_coap_client_test_create_response();
+
+    struct nc_coap_rest_error error;
+
+    nabto_coap_client_test_response_set_payload(response, payload, sizeof(payload));
+    nabto_coap_client_test_response_set_content_format(response, NABTO_COAP_CONTENT_FORMAT_APPLICATION_CBOR);
+    nabto_coap_client_test_response_set_code(response, NABTO_COAP_CODE_NOT_FOUND);
+    BOOST_TEST(nc_coap_rest_error_decode_response(response, &error) == false);
+    BOOST_TEST_REQUIRE((error.message != NULL));
+    BOOST_TEST(std::string(error.message) == std::string(""));
+    BOOST_TEST(error.nabtoErrorCode == 0);
+
+    nc_coap_rest_error_deinit(&error);
+    nabto_coap_client_test_response_free(response);
+}
+
+BOOST_AUTO_TEST_CASE(cbor_content_format_empty_payload)
+{
+    struct nabto_coap_client_response* response = nabto_coap_client_test_create_response();
+
+    struct nc_coap_rest_error error;
+
+    nabto_coap_client_test_response_set_content_format(response, NABTO_COAP_CONTENT_FORMAT_APPLICATION_CBOR);
+    nabto_coap_client_test_response_set_code(response, NABTO_COAP_CODE_NOT_FOUND);
+    nc_coap_rest_error_decode_response(response, &error);
+    BOOST_TEST_REQUIRE((error.message != NULL));
+    BOOST_TEST(std::string(error.message) == std::string(""));
+
+    nc_coap_rest_error_deinit(&error);
+    nabto_coap_client_test_response_free(response);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

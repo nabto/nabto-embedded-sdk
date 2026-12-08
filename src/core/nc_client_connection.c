@@ -113,19 +113,17 @@ np_error_code nc_client_connection_handle_packet(struct np_platform* pl, struct 
 
     uint8_t channelId = *(start+15);
 
-    if (channelId != conn->currentChannel.channelId) {
-        conn->alternativeChannel.channelId = channelId;
-        conn->alternativeChannel.ep = *ep;
-        conn->alternativeChannel.sock = sock;
-    } else {
-        // not changed but update if we for whatever reason has a
-        // changed view of the clients ip and socket on this channel
-        // id.  If this was a keep alive on another channel the
-        // channel id would not match and hence a keep alive would not
-        // alter the current ep and socket.
-        conn->currentChannel.ep = *ep;
-        conn->currentChannel.sock = sock;
-    }
+    // Anyone who knows the connection id can send a packet with it, so the
+    // endpoint the packet came from is not used before DTLS has
+    // authenticated the packet. nc_client_connection_handle_data is called
+    // from handle_packet below for each authenticated record.
+    conn->receivedChannel.channelId = channelId;
+    conn->receivedChannel.ep = *ep;
+    conn->receivedChannel.sock = sock;
+    conn->hasReceivedChannel = true;
+    // The connection can be destroyed from a callback called by the DTLS
+    // module.
+    np_ref_get(&conn->ref);
 
     // Remove connection ID before passing packet to DTLS
     memmove(start, start+16, bufferSize-16);
@@ -133,8 +131,13 @@ np_error_code nc_client_connection_handle_packet(struct np_platform* pl, struct 
 #if defined(NABTO_DEVICE_DTLS_CLIENT_ONLY)
     np_error_code ec = pl->dtlsC.handle_packet(conn->dtls, channelId, buffer, bufferSize);
 #else
-    np_error_code ec = pl->dtlsS.handle_packet(conn->pl, conn->dtls, conn->currentChannel.channelId, buffer, bufferSize);
+    // Pass the channel the packet came on. The DTLS module gives it back to
+    // nc_client_connection_handle_data, which moves the connection to that
+    // channel if the packet is newer application data.
+    np_error_code ec = pl->dtlsS.handle_packet(conn->pl, conn->dtls, channelId, buffer, bufferSize);
 #endif
+    conn->hasReceivedChannel = false;
+    np_ref_put(&conn->ref);
     return ec;
 }
 
@@ -201,6 +204,24 @@ void nc_client_connection_handle_data(uint8_t channelId, uint64_t sequence,
     uint8_t applicationType = 0;
 
     applicationType = *(buffer);
+
+    // DTLS has authenticated the packet, so the endpoint it came from can be
+    // used for the channel it came on. The DTLS module can also give data to
+    // this function outside handle_packet, then the endpoint is not known
+    // and the channels are not changed.
+    if (conn->hasReceivedChannel && conn->receivedChannel.channelId == channelId) {
+        if (channelId == conn->currentChannel.channelId) {
+            // Not a new channel, but the client's ip or the socket used on
+            // the channel can have changed, e.g. by a NAT rebinding.
+            conn->currentChannel.ep = conn->receivedChannel.ep;
+            conn->currentChannel.sock = conn->receivedChannel.sock;
+        } else {
+            // A keep alive on another channel is answered on it but does not
+            // change the current channel. Other data newer than what has been
+            // seen moves the connection to the channel below.
+            conn->alternativeChannel = conn->receivedChannel;
+        }
+    }
 
     // if the packet received is not a keep alive poacket and the
     // sequence number is larger than a previous seen sequence number

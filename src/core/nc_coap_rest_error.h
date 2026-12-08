@@ -41,7 +41,12 @@ void nc_coap_rest_error_deinit(struct nc_coap_rest_error* response);
 /**
  * @param response  the coap response.
  * @param error  the error struct to fill parse the result to.
- * @return true iff the error response is decoded.
+ * @return false if the response has a CBOR content format but the payload is
+ * not CBOR, otherwise true.
+ *
+ * The error struct is initialized in all cases. The message is an empty string
+ * if the response has no usable message, and NULL only if that empty string
+ * could not be allocated.
  *
  * nc_coap_rest_error_deinit needs to be called on the error afterwards to free memory allocated in it.
  */

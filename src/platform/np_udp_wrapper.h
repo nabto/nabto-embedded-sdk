@@ -28,6 +28,12 @@ np_error_code np_udp_recv_from(struct np_udp* udp, struct np_udp_socket* sock, s
 
 uint16_t np_udp_get_local_port(struct np_udp* udp, struct np_udp_socket* sock);
 
+/**
+ * Return true if the two endpoints have the same port and equal ip addresses,
+ * see np_ip_address_equal.
+ */
+bool np_udp_endpoint_equal(const struct np_udp_endpoint* a, const struct np_udp_endpoint* b);
+
 #ifdef __cplusplus
 } //extern "C"
 #endif

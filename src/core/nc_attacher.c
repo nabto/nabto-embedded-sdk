@@ -8,6 +8,7 @@
 #include <platform/np_allocator.h>
 #include <platform/np_event_queue_wrapper.h>
 #include <platform/np_logging.h>
+#include <platform/np_udp_wrapper.h>
 
 #include <string.h>
 
@@ -764,21 +765,45 @@ void coap_attach_failed(struct nc_attach_context* ctx)
     }
 }
 
+static bool is_initial_packet_endpoint(struct nc_attach_context* ctx, const struct np_udp_endpoint* ep)
+{
+    for (size_t i = 0; i < ctx->initialPacket.endpointsSize; i++) {
+        if (np_udp_endpoint_equal(&ctx->initialPacket.endpoints[i], ep)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void nc_attacher_handle_dtls_packet(struct nc_attach_context* ctx, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize)
 {
     struct np_platform* pl = ctx->pl;
     if (!ctx->dtls) {
         return;
     }
-    // handle_packet can currently not fail, so checking its return
-    // value is futile. It will trigger responses to be sent, so we
-    // must set hasActiveEp before calling. if handle_packet becomes
-    // able to fail, hasActiveEp must either be reset after
-    // handle_packet, or the connection will be allowed to die and we
-    // will retry.
     if (!ctx->hasActiveEp) {
+        // Only adopt an endpoint the initial packet was actually sent to.
+        // Otherwise anyone who gets a datagram to the device first while
+        // attaching becomes the endpoint the handshake goes to, and the
+        // attach attempt fails (sc-4802).
+        if (!is_initial_packet_endpoint(ctx, ep)) {
+            NABTO_LOG_TRACE(LOG, "Ignoring attach DTLS packet from unexpected endpoint %s:%d",
+                            np_ip_address_to_string(&ep->ip), ep->port);
+            return;
+        }
+        // handle_packet can currently not fail, so checking its
+        // return value is futile. It will trigger responses to be sent,
+        // so we must set hasActiveEp before calling, or the responses
+        // would go to every initial endpoint instead of only the one
+        // which answered. if handle_packet becomes able to fail,
+        // hasActiveEp must either be reset after handle_packet, or the
+        // connection will be allowed to die and we will retry.
         ctx->activeEp = *ep;
         ctx->hasActiveEp = true;
+    } else if (!np_udp_endpoint_equal(&ctx->activeEp, ep)) {
+        NABTO_LOG_TRACE(LOG, "Ignoring attach DTLS packet from unexpected endpoint %s:%d",
+                        np_ip_address_to_string(&ep->ip), ep->port);
+        return;
     }
     pl->dtlsC.handle_packet(ctx->dtls, 0, buffer, (uint16_t)bufferSize);
 }

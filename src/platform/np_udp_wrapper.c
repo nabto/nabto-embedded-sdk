@@ -49,3 +49,8 @@ uint16_t np_udp_get_local_port(struct np_udp* udp, struct np_udp_socket* sock)
 {
     return udp->mptr->get_local_port(sock);
 }
+
+bool np_udp_endpoint_equal(const struct np_udp_endpoint* a, const struct np_udp_endpoint* b)
+{
+    return a->port == b->port && np_ip_address_equal(&a->ip, &b->ip);
+}

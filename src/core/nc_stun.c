@@ -5,6 +5,7 @@
 #include <platform/np_event_queue_wrapper.h>
 #include <platform/np_logging.h>
 #include <platform/np_timestamp_wrapper.h>
+#include <platform/np_udp_wrapper.h>
 
 #include <nn/string.h>
 #include <string.h>
@@ -169,13 +170,52 @@ np_error_code nc_stun_async_analyze_simple(struct nc_stun_context* ctx, struct n
     return NABTO_EC_OK;
 }
 
+static bool nc_stun_ep_equal(const struct np_udp_endpoint* ep, const struct nn_endpoint* stunEp)
+{
+    struct np_udp_endpoint converted;
+    nc_stun_convert_ep(stunEp, &converted);
+    return np_udp_endpoint_equal(ep, &converted);
+}
+
+/**
+ * Return true if a STUN response from ep can come from the STUN server being
+ * analysed.
+ *
+ * The initial test is sent to the resolved STUN server endpoints, so its
+ * response must come from one of them. The later tests of a full (not
+ * simple) analysis ask the server to answer from its other address and port
+ * (RFC 5780), which it announced in the authenticated initial response. Those
+ * responses may come from any combination of the two addresses and two ports.
+ *
+ * Without this check anyone who can send a UDP packet to the device during the
+ * analysis, and knows the transaction id, could choose the external endpoint
+ * which the device publishes to clients for rendezvous.
+ */
+static bool nc_stun_is_expected_source(struct nc_stun_context* ctx, const struct np_udp_endpoint* ep)
+{
+    for (size_t i = 0; i < ctx->numEps; i++) {
+        if (nc_stun_ep_equal(ep, &ctx->eps[i])) {
+            return true;
+        }
+    }
+    if (ctx->stun.state == STUN_TESTING || ctx->stun.state == STUN_DEFECT_ROUTER_TEST) {
+        const struct nn_endpoint* server = &ctx->stun.test1.serverEp;
+        const struct nn_endpoint* alt = &ctx->stun.test1.altServerEp;
+        bool ipOk = (server->port != 0 && np_ip_address_equal(&ep->ip, &server->ip)) ||
+                    (alt->port != 0 && np_ip_address_equal(&ep->ip, &alt->ip));
+        bool portOk = (server->port != 0 && ep->port == server->port) ||
+                      (alt->port != 0 && ep->port == alt->port);
+        return ipOk && portOk;
+    }
+    return false;
+}
+
 // Handle packet function
 void nc_stun_handle_packet(struct nc_stun_context* ctx,
                            struct np_udp_endpoint* ep,
                            uint8_t* buffer,
                            uint16_t bufferSize)
 {
-    (void)ep;
     if (ctx->state == NC_STUN_STATE_ABORTED) {
         NABTO_LOG_ERROR(LOG, "Stun packet received for deinitialized stun context");
         return;
@@ -184,6 +224,10 @@ void nc_stun_handle_packet(struct nc_stun_context* ctx,
         // e.g. a late response from a previous analysis round. The stun state
         // machine is not active, so the event it reports would be stale.
         NABTO_LOG_TRACE(LOG, "Ignoring stun packet since no analysis is running");
+        return;
+    }
+    if (!nc_stun_is_expected_source(ctx, ep)) {
+        NABTO_LOG_TRACE(LOG, "Ignoring stun packet from an endpoint which is not a queried stun server");
         return;
     }
     NABTO_LOG_TRACE(LOG, "Stun handling packet");
