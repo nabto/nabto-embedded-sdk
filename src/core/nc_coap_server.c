@@ -15,6 +15,12 @@
 
 #define LOG NABTO_LOG_MODULE_COAP
 
+// The largest request body the device accepts. A body sent in Block1 chunks
+// is reassembled in memory before the resource handler sees it, so without a
+// limit one peer can make the device allocate memory until it runs out
+// (sc-4796). A larger request is answered with 4.13 Request Entity Too Large.
+static const size_t nc_coap_server_max_request_payload = (size_t)1024 * 1024;
+
 void nc_coap_server_set_infinite_stamp(struct nc_coap_server_context* ctx);
 static void nc_coap_server_event_deferred(struct nc_coap_server_context* ctx);
 void nc_coap_server_event(struct nc_coap_server_context* ctx);
@@ -41,6 +47,7 @@ np_error_code nc_coap_server_init(struct np_platform* pl, struct nc_device_conte
     if (err != NABTO_COAP_ERROR_OK) {
         return nc_coap_error_to_core(err);
     }
+    nabto_coap_server_limit_request_size(&ctx->requests, nc_coap_server_max_request_payload);
     ctx->pl = pl;
     ctx->device = device;
     nc_coap_server_set_infinite_stamp(ctx);
