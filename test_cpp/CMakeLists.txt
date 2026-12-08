@@ -63,6 +63,7 @@ set(test_src
   tests/core/nc_dns_multi_resolver_test.cpp
   tests/core/watchdog_test.cpp
   tests/core/nc_alloc_failure_test.cpp
+  tests/core/nc_coap_server_test.cpp
   tests/core/nc_keep_alive_test.cpp
   tests/core/nc_stun_test.cpp
   tests/core/nc_stream_demux_test.cpp
