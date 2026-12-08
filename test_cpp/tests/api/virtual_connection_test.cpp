@@ -6,6 +6,8 @@
 #include <nabto/nabto_device_experimental.h>
 
 #include <api/nabto_device_defines.h>
+#include <modules/udp_tunnel/nm_udp_tunnel.h>
+#include <util/failing_allocator.hpp>
 #include "../spake2/spake2_util.hpp"
 #include "../../util/helper.hpp"
 
@@ -923,6 +925,41 @@ BOOST_AUTO_TEST_CASE(udp_tunnel_routes_exist_from_the_first_service)
     // The routes stay when the last service is removed.
     BOOST_TEST(nabto_device_remove_udp_tunnel_service(td.device_, "echo") == NABTO_DEVICE_EC_OK);
     BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 403);
+}
+
+BOOST_AUTO_TEST_CASE(failed_first_udp_tunnel_service_registers_no_routes)
+{
+    // The service cannot be allocated: The device has no udp tunnel service
+    // and so none of the routes below /experimental.
+    const char* appPath[] = { "{group}", "status", NULL };
+    nabto::test::FailingAllocator allocator;
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            nabto_device_coap_response_set_code(req, 205);
+            nabto_device_coap_response_ready(req);
+            nabto_device_coap_request_free(req);
+        }
+    }, appPath);
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+    allocator.failSize(sizeof(struct nm_udp_tunnel_service));
+    BOOST_TEST(nabto_device_add_udp_tunnel_service(td.device_, "echo", "udp", "127.0.0.1", 7) == NABTO_DEVICE_EC_OUT_OF_MEMORY);
+    allocator.disarm();
+    BOOST_TEST(allocator.failures() > 0u);
+    BOOST_TEST(virtualGet(td, conn, "/experimental/status") == 205);
+    BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 404);
+    // The next attempt adds the service and the routes.
+    BOOST_TEST(nabto_device_add_udp_tunnel_service(td.device_, "echo", "udp", "127.0.0.1", 7) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 403);
+}
+
+BOOST_AUTO_TEST_CASE(udp_tunnel_service_id_of_at_most_255_bytes)
+{
+    nabto::test::TestDevice td;
+    std::string longest(255, 'a');
+    std::string tooLong(256, 'a');
+    BOOST_TEST(nabto_device_add_udp_tunnel_service(td.device_, tooLong.c_str(), "udp", "127.0.0.1", 7) == NABTO_DEVICE_EC_INVALID_ARGUMENT);
+    BOOST_TEST(nabto_device_add_udp_tunnel_service(td.device_, longest.c_str(), "udp", "127.0.0.1", 7) == NABTO_DEVICE_EC_OK);
 }
 
 BOOST_AUTO_TEST_CASE(coap_pwd_auth)

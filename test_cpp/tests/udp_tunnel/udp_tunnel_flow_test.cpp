@@ -90,6 +90,14 @@ void noSocketBind(struct np_udp_socket* sock, uint16_t port, struct np_completio
     np_completion_event_resolve(completionEvent, NABTO_EC_UDP_SOCKET_CREATION_ERROR);
 }
 
+void noPortBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
+{
+    // A flow binds port 0, so this is what a host without a free udp port
+    // answers.
+    (void)sock; (void)port;
+    np_completion_event_resolve(completionEvent, NABTO_EC_ADDRESS_IN_USE);
+}
+
 void faultyBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
 {
     (void)sock; (void)port;
@@ -163,7 +171,7 @@ class FlowCloseLog {
 
 FlowCloseLog* FlowCloseLog::instance_ = NULL;
 
-enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, FAULTY_BIND };
+enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, NO_PORT, FAULTY_BIND };
 
 /**
  * One flow of the udp tunnel module on a real platform. The client
@@ -193,6 +201,8 @@ class FlowFixture {
                 wrappedUdp.async_recv_wait = &brokenRecvWait;
             } else if (sockets == Sockets::NO_SOCKET) {
                 wrappedUdp.async_bind_port = &noSocketBind;
+            } else if (sockets == Sockets::NO_PORT) {
+                wrappedUdp.async_bind_port = &noPortBind;
             } else {
                 wrappedUdp.async_bind_port = &faultyBind;
             }
@@ -647,6 +657,66 @@ BOOST_AUTO_TEST_CASE(flow_without_a_socket_is_429)
     BOOST_TEST(f.flowCount() == 0u);
 }
 
+BOOST_AUTO_TEST_CASE(flow_without_a_free_udp_port_is_429)
+{
+    FlowFixture f(Sockets::NO_PORT);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_request_is_parsed_with_a_size_bound)
+{
+    // The request is parsed before the client is authorized and the cbor
+    // parser calls itself for every nested container, so a request above
+    // the bound is refused unparsed.
+    nlohmann::json body;
+    body["MaxDatagramSize"] = 65507;
+    std::vector<uint8_t> request = nlohmann::json::to_cbor(body);
+    size_t maxDatagramSize = 0;
+    BOOST_TEST(nm_udp_tunnel_coap_parse_flow_request(request.data(), request.size(), &maxDatagramSize));
+    BOOST_TEST(maxDatagramSize == 65507u);
+
+    // Other keys are ignored, up to the bound.
+    body["Other"] = "";
+    size_t empty = nlohmann::json::to_cbor(body).size();
+    body["Other"] = std::string(NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE - empty, 'x');
+    request = nlohmann::json::to_cbor(body);
+    // A text of 24 bytes or more has a length byte more.
+    while (request.size() > NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE) {
+        std::string other = body["Other"];
+        other.pop_back();
+        body["Other"] = other;
+        request = nlohmann::json::to_cbor(body);
+    }
+    BOOST_REQUIRE(request.size() == NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE);
+    maxDatagramSize = 0;
+    BOOST_TEST(nm_udp_tunnel_coap_parse_flow_request(request.data(), request.size(), &maxDatagramSize));
+    BOOST_TEST(maxDatagramSize == 65507u);
+    body["Other"] = body["Other"].get<std::string>() + "x";
+    request = nlohmann::json::to_cbor(body);
+    BOOST_REQUIRE(request.size() == NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE + 1);
+    BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(request.data(), request.size(), &maxDatagramSize));
+
+    // A map whose first value is 1,000 arrays inside each other.
+    std::vector<uint8_t> nested = { 0xa2, 0x61, 'x' };
+    nested.insert(nested.end(), 1000, 0x81);
+    nested.push_back(0x00);
+    std::vector<uint8_t> rest = nlohmann::json::to_cbor(body["MaxDatagramSize"]);
+    nested.push_back(0x6f);
+    const std::string key = "MaxDatagramSize";
+    nested.insert(nested.end(), key.begin(), key.end());
+    nested.insert(nested.end(), rest.begin(), rest.end());
+    BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(nested.data(), nested.size(), &maxDatagramSize));
+
+    // Not a map, no MaxDatagramSize, not a number, no payload.
+    for (const nlohmann::json& bad : { nlohmann::json(42), nlohmann::json::array({ 1 }), nlohmann::json({ { "Other", 1 } }), nlohmann::json({ { "MaxDatagramSize", "1" } }) }) {
+        request = nlohmann::json::to_cbor(bad);
+        BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(request.data(), request.size(), &maxDatagramSize), bad.dump());
+    }
+    BOOST_TEST(!nm_udp_tunnel_coap_parse_flow_request(NULL, 0, &maxDatagramSize));
+}
+
 BOOST_AUTO_TEST_CASE(flow_with_a_socket_fault_is_500)
 {
     FlowFixture f(Sockets::FAULTY_BIND);
@@ -763,6 +833,9 @@ BOOST_AUTO_TEST_CASE(service_with_a_slash_in_its_id_is_rejected)
     for (const char* id : { "a/b", "/", "echo/", "/echo" }) {
         BOOST_TEST(nm_udp_tunnel_service_add(&tunnels, id, "udp", &address, 7) == NABTO_EC_INVALID_ARGUMENT, id);
     }
+    // A client does not open an id above 255 bytes.
+    std::string tooLong(NM_UDP_TUNNEL_MAX_SERVICE_ID_LENGTH + 1, 'a');
+    BOOST_TEST(nm_udp_tunnel_service_add(&tunnels, tooLong.c_str(), "udp", &address, 7) == NABTO_EC_INVALID_ARGUMENT);
     BOOST_TEST(nn_llist_empty(&tunnels.services));
 }
 

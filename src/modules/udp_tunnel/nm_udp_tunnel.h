@@ -69,6 +69,21 @@ struct nc_coap_server_request;
  */
 #define NM_UDP_TUNNEL_DEFAULT_MAX_FLOWS 32
 
+/**
+ * The longest service id in bytes. The id is one CoAP path segment and a
+ * client does not open a longer id.
+ */
+#define NM_UDP_TUNNEL_MAX_SERVICE_ID_LENGTH 255
+
+/**
+ * The largest body of a flow creation request which is parsed, a request
+ * with MaxDatagramSize takes 21 to 25 bytes. The request is parsed before
+ * the client is authorized and the cbor parser calls itself for every nested
+ * container, so the bound also limits the stack a client can make the
+ * device use.
+ */
+#define NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE 128
+
 #define NM_UDP_TUNNEL_DEFAULT_IDLE_TIMEOUT_MS 120000
 
 /**

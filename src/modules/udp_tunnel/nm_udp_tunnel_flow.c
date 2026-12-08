@@ -111,12 +111,19 @@ enum nm_udp_tunnel_send_result nm_udp_tunnel_sender_send(struct nm_udp_tunnel_se
         sender->waiting = copy;
         split.payload = copy;
     }
-    // The id is used from here on, also if a fragment is lost later.
+    // The id is used from here on if a fragment is sent, also if a later
+    // fragment is lost.
     uint64_t used = *nextDatagramId;
     *nextDatagramId = used + 1;
     sender->split = split;
     sender->nextFragment = 0;
     send_fragments(sender);
+    if (sender->nextFragment == 0 && sender->waiting == NULL) {
+        // The first fragment was refused and nothing waits: No part of the
+        // payload has left, so it is not a send and the id is still free.
+        *nextDatagramId = used;
+        return NM_UDP_TUNNEL_SEND_DROPPED;
+    }
     if (used == NM_UDP_TUNNEL_MAX_DATAGRAM_ID) {
         return NM_UDP_TUNNEL_SEND_CLOSE_CONNECTION;
     }

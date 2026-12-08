@@ -122,22 +122,13 @@ np_error_code nm_udp_tunnels_set_fragment_threshold(struct nm_udp_tunnels* tunne
 np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const char* id, const char* type, const struct np_ip_address* address, uint16_t port)
 {
     // The id is one CoAP path segment: an empty id or one with a slash
-    // cannot be addressed by a client.
-    if (id == NULL || type == NULL || *id == '\0' || strchr(id, '/') != NULL) {
+    // cannot be addressed by a client, and a client does not open an id
+    // above NM_UDP_TUNNEL_MAX_SERVICE_ID_LENGTH bytes.
+    if (id == NULL || type == NULL || *id == '\0' || strchr(id, '/') != NULL || strlen(id) > NM_UDP_TUNNEL_MAX_SERVICE_ID_LENGTH) {
         return NABTO_EC_INVALID_ARGUMENT;
     }
     if (nm_udp_tunnels_find_service(tunnels, id) != NULL) {
         return NABTO_EC_IN_USE;
-    }
-    if (tunnels->coapListServices == NULL) {
-        // The endpoints are registered with the first service and not with
-        // the device: The router prefers the literal segment "experimental"
-        // to a parameter, so a device without udp tunnels would otherwise
-        // lose paths such as /{group}/status for the group "experimental".
-        np_error_code ec = nm_udp_tunnel_coap_init(tunnels, &tunnels->device->coapServer);
-        if (ec != NABTO_EC_OK) {
-            return ec;
-        }
     }
     struct nm_udp_tunnel_service* service = np_calloc(1, sizeof(struct nm_udp_tunnel_service));
     if (service == NULL) {
@@ -150,6 +141,18 @@ np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const ch
     if (service->id == NULL || service->type == NULL) {
         service_free(service);
         return NABTO_EC_OUT_OF_MEMORY;
+    }
+    if (tunnels->coapListServices == NULL) {
+        // The endpoints are registered with the first service, once it is
+        // allocated, and not with the device: The router prefers the literal
+        // segment "experimental" to a parameter, so a device without udp
+        // tunnels would otherwise lose paths such as /{group}/status for the
+        // group "experimental".
+        np_error_code ec = nm_udp_tunnel_coap_init(tunnels, &tunnels->device->coapServer);
+        if (ec != NABTO_EC_OK) {
+            service_free(service);
+            return ec;
+        }
     }
     service->address = *address;
     service->port = port;
@@ -296,7 +299,9 @@ struct nm_udp_tunnel_connection* nm_udp_tunnels_get_connection(struct nm_udp_tun
 
 bool nm_udp_tunnel_is_capacity_error(np_error_code ec)
 {
-    return ec == NABTO_EC_OUT_OF_CONNECTIONS || ec == NABTO_EC_UDP_SOCKET_CREATION_ERROR;
+    // A flow binds port 0, so an address in use means that the host has no
+    // free udp port.
+    return ec == NABTO_EC_OUT_OF_CONNECTIONS || ec == NABTO_EC_UDP_SOCKET_CREATION_ERROR || ec == NABTO_EC_ADDRESS_IN_USE;
 }
 
 np_error_code nm_udp_tunnel_flow_create(struct nm_udp_tunnels* tunnels, struct nm_udp_tunnel_service* service, uint64_t connectionRef, size_t peerMaxDatagramSize, struct nc_coap_server_request* request)

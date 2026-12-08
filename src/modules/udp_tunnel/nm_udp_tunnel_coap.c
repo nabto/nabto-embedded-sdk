@@ -346,7 +346,15 @@ bool read_max_datagram_size(struct nc_coap_server_request* request, size_t* maxD
 {
     uint8_t* payload = NULL;
     size_t payloadLength = 0;
-    if (!nc_coap_server_request_get_payload(request, (void**)&payload, &payloadLength) || payload == NULL) {
+    if (!nc_coap_server_request_get_payload(request, (void**)&payload, &payloadLength)) {
+        return false;
+    }
+    return nm_udp_tunnel_coap_parse_flow_request(payload, payloadLength, maxDatagramSize);
+}
+
+bool nm_udp_tunnel_coap_parse_flow_request(const uint8_t* payload, size_t payloadLength, size_t* maxDatagramSize)
+{
+    if (payload == NULL || payloadLength > NM_UDP_TUNNEL_MAX_FLOW_REQUEST_SIZE) {
         return false;
     }
     CborParser parser;

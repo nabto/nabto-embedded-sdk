@@ -184,6 +184,9 @@ class SendFixture {
     static np_error_code sender(struct np_dtls_send_context* sendCtx, void* data)
     {
         SendFixture* self = (SendFixture*)data;
+        if (self->refuseSends_) {
+            return NABTO_EC_FAILED_TO_SEND_PACKET;
+        }
         self->sent_.emplace_back(sendCtx->buffer, sendCtx->buffer + sendCtx->bufferSize);
         np_completion_event_arm(&sendCtx->ev);
         self->pending_.push_back(sendCtx);
@@ -209,6 +212,9 @@ class SendFixture {
     std::unique_ptr<nabto::test::TestPlatform> tp_;
     struct np_platform* pl_;
     struct nc_datagram_connection dc_;
+    // The connection refuses every send, as when DTLS cannot send. Set on
+    // the test thread while nothing is being sent.
+    bool refuseSends_ = false;
     std::vector<std::vector<uint8_t> > sent_;
     std::vector<struct np_dtls_send_context*> pending_;
     std::map<uint64_t, std::unique_ptr<struct nm_udp_tunnel_sender> > senders_;
@@ -524,6 +530,34 @@ BOOST_AUTO_TEST_CASE(second_waiting_payload_is_dropped_without_an_id, *boost::un
     BOOST_TEST((std::find(out.begin(), out.end(), first) != out.end()));
     BOOST_TEST((std::find(out.begin(), out.end(), other) != out.end()));
     BOOST_TEST((std::find(out.begin(), out.end(), third) != out.end()));
+}
+
+BOOST_AUTO_TEST_CASE(fragmented_payload_with_no_accepted_fragment_is_dropped, *boost::unit_test::precondition(defaultThresholdFits))
+{
+    // The connection refuses the first fragment. Nothing of the payload is
+    // sent, so the send is not reported as OK, which would count as
+    // activity of the flow, and no datagramId is used.
+    SendFixture f;
+    f.refuseSends_ = true;
+    uint64_t nextId = 7;
+    BOOST_TEST(f.send(1, &nextId, 65507, 3000) == NM_UDP_TUNNEL_SEND_DROPPED);
+    BOOST_TEST(nextId == 7u);
+    // Also when the id is the last one: The connection is only closed when
+    // the id has been used.
+    nextId = NM_UDP_TUNNEL_MAX_DATAGRAM_ID;
+    BOOST_TEST(f.send(1, &nextId, 65507, 3000) == NM_UDP_TUNNEL_SEND_DROPPED);
+    BOOST_TEST(nextId == (uint64_t)NM_UDP_TUNNEL_MAX_DATAGRAM_ID);
+    BOOST_TEST(f.sent_.empty());
+    // The sender works again when the connection sends again.
+    f.refuseSends_ = false;
+    nextId = 7;
+    std::vector<uint8_t> payload = pattern(3000, 9);
+    BOOST_TEST(f.sendBytes(1, &nextId, 65507, payload) == NM_UDP_TUNNEL_SEND_OK);
+    BOOST_TEST(nextId == 8u);
+    f.drain();
+    auto out = f.reassembled(65507);
+    BOOST_REQUIRE(out.size() == 1u);
+    BOOST_TEST((out[0] == payload));
 }
 
 BOOST_AUTO_TEST_CASE(waiting_payload_is_freed_when_the_sender_closes)
