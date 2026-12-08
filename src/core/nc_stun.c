@@ -5,6 +5,7 @@
 #include <platform/np_event_queue_wrapper.h>
 #include <platform/np_logging.h>
 #include <platform/np_timestamp_wrapper.h>
+#include <platform/np_udp_wrapper.h>
 
 #include <nn/string.h>
 #include <string.h>
@@ -169,32 +170,11 @@ np_error_code nc_stun_async_analyze_simple(struct nc_stun_context* ctx, struct n
     return NABTO_EC_OK;
 }
 
-// Compare two ip addresses, treating an ipv4 address and its ipv4 mapped ipv6
-// form as equal. A dual stack socket reports ipv4 senders in the mapped form.
-static bool nc_stun_ip_equal(const struct nn_ip_address* a, const struct nn_ip_address* b)
-{
-    struct nn_ip_address a4;
-    struct nn_ip_address b4;
-    if (a->type == NN_IPV6 && nn_ip_is_v4_mapped(a)) {
-        nn_ip_convert_v4_mapped_to_v4(a, &a4);
-        a = &a4;
-    }
-    if (b->type == NN_IPV6 && nn_ip_is_v4_mapped(b)) {
-        nn_ip_convert_v4_mapped_to_v4(b, &b4);
-        b = &b4;
-    }
-    if (a->type != b->type) {
-        return false;
-    }
-    if (a->type == NN_IPV4) {
-        return memcmp(a->ip.v4, b->ip.v4, 4) == 0;
-    }
-    return memcmp(a->ip.v6, b->ip.v6, 16) == 0;
-}
-
 static bool nc_stun_ep_equal(const struct np_udp_endpoint* ep, const struct nn_endpoint* stunEp)
 {
-    return ep->port == stunEp->port && nc_stun_ip_equal(&ep->ip, &stunEp->ip);
+    struct np_udp_endpoint converted;
+    nc_stun_convert_ep(stunEp, &converted);
+    return np_udp_endpoint_equal(ep, &converted);
 }
 
 /**
@@ -221,8 +201,8 @@ static bool nc_stun_is_expected_source(struct nc_stun_context* ctx, const struct
     if (ctx->stun.state == STUN_TESTING || ctx->stun.state == STUN_DEFECT_ROUTER_TEST) {
         const struct nn_endpoint* server = &ctx->stun.test1.serverEp;
         const struct nn_endpoint* alt = &ctx->stun.test1.altServerEp;
-        bool ipOk = (server->port != 0 && nc_stun_ip_equal(&ep->ip, &server->ip)) ||
-                    (alt->port != 0 && nc_stun_ip_equal(&ep->ip, &alt->ip));
+        bool ipOk = (server->port != 0 && np_ip_address_equal(&ep->ip, &server->ip)) ||
+                    (alt->port != 0 && np_ip_address_equal(&ep->ip, &alt->ip));
         bool portOk = (server->port != 0 && ep->port == server->port) ||
                       (alt->port != 0 && ep->port == alt->port);
         return ipOk && portOk;
