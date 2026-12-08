@@ -1042,18 +1042,23 @@ BOOST_AUTO_TEST_CASE(flow_without_packets_closes_at_its_idle_timeout)
     // After the fixture, whose test platform installs its own log function.
     FlowCloseLog closeLog;
     f.run([&]() { BOOST_TEST(nm_udp_tunnels_set_idle_timeout(f.tunnels(), 1) == NABTO_EC_OK); });
+    // The flow's idle time starts when it answers 2.01, on the event
+    // thread. This thread can be late in seeing the answer, so the time
+    // before the request bounds the lifetime from below and the time after
+    // the answer bounds it from above.
+    auto before = std::chrono::steady_clock::now();
     FlowFixture::Response r = f.startFlow();
-    // The flow's idle time starts when it answers 2.01.
     auto created = std::chrono::steady_clock::now();
     BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
     uint64_t port = FlowFixture::datagramPort(r);
 
     FlowCloseLog::Close close;
     BOOST_REQUIRE(closeLog.waitForClose(port, std::chrono::milliseconds(3000), close));
-    auto after = std::chrono::duration_cast<std::chrono::milliseconds>(close.at - created).count();
+    auto sinceBefore = std::chrono::duration_cast<std::chrono::milliseconds>(close.at - before).count();
+    auto sinceCreated = std::chrono::duration_cast<std::chrono::milliseconds>(close.at - created).count();
     BOOST_TEST(close.reason == "idle timeout");
-    BOOST_TEST(after >= 950, "closed " << after << " ms after it was created");
-    BOOST_TEST(after <= 1250, "closed " << after << " ms after it was created");
+    BOOST_TEST(sinceBefore >= 950, "closed " << sinceBefore << " ms after the flow was asked for");
+    BOOST_TEST(sinceCreated <= 1250, "closed " << sinceCreated << " ms after it was created");
     BOOST_TEST(f.flowCount() == 0u);
 }
 
