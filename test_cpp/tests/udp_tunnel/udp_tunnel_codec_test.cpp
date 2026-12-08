@@ -250,6 +250,36 @@ BOOST_AUTO_TEST_CASE(invalid_fragment_does_not_evict_a_reassembly)
     BOOST_TEST(r.delivered_.size() == 4u);
 }
 
+BOOST_AUTO_TEST_CASE(fragment_which_starts_no_reassembly_does_not_evict)
+{
+    // All four slots are in use. A fragment of a new datagramId which
+    // cannot be the first fragment of a reassembly takes no slot: an empty
+    // one, and one which alone makes the payload larger than
+    // MaxDatagramSize.
+    Receiver r(2048);
+    for (uint8_t id = 1; id <= 4; id++) {
+        r.handle(fragment(id, 0, 2, 10, id), id);
+    }
+    r.handle(fragment(9, 0, 2, 0, 9), 5);
+    r.handle(fragment(10, 1, 2, 0, 10), 5);
+    r.handle(fragment(11, 0, 2, 2048, 11), 5);
+    r.handle(fragment(12, 1, 2, 2049, 12), 5);
+    BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 4u);
+    for (uint8_t id = 1; id <= 4; id++) {
+        r.handle(fragment(id, 1, 2, 5, id), 6);
+    }
+    BOOST_TEST(r.delivered_.size() == 4u);
+    // A valid fragment of a new datagramId still takes the oldest slot.
+    for (uint8_t id = 1; id <= 5; id++) {
+        r.handle(fragment(id, 0, 2, 10, id), 7);
+    }
+    BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 4u);
+    r.handle(fragment(1, 1, 2, 5, 1), 8);
+    BOOST_TEST(r.delivered_.size() == 4u);
+    r.handle(fragment(5, 1, 2, 5, 5), 8);
+    BOOST_TEST(r.delivered_.size() == 5u);
+}
+
 BOOST_AUTO_TEST_CASE(reassembly_memory_is_bounded_by_max_datagram_size)
 {
     Receiver r(100);

@@ -245,7 +245,10 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
  * The CoAP endpoints of the udp tunnels, all below /experimental/udp-tunnels,
  * are registered when the first service is added and stay until the device
  * is freed. A device which never adds a service has none of them and its
- * application can use every CoAP path.
+ * application can use every CoAP path. From the first service on,
+ * "experimental" is a path segment of the SDK, like "iam" and "tcp-tunnels":
+ * an application route with a parameter as its first segment, such as
+ * /{name}/status, no longer matches a path which starts with /experimental.
  *
  * @param device [in]        The device instance.
  * @param serviceId [in]     The unique id of the service, not empty, without

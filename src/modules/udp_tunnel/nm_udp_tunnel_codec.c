@@ -8,7 +8,8 @@ static size_t varint_write(uint8_t* out, uint64_t value);
 static size_t varint_length(uint64_t value);
 static bool varint_read(const uint8_t* buffer, size_t length, uint64_t* value, size_t* valueLength);
 
-static struct nm_udp_tunnel_reassembly* find_or_start(struct nm_udp_tunnel_reassembler* r, const struct nm_udp_tunnel_packet* packet, uint32_t now);
+static struct nm_udp_tunnel_reassembly* find(struct nm_udp_tunnel_reassembler* r, uint64_t datagramId);
+static struct nm_udp_tunnel_reassembly* take_slot(struct nm_udp_tunnel_reassembler* r);
 static bool add_fragment(struct nm_udp_tunnel_reassembler* r, struct nm_udp_tunnel_reassembly* a, const struct nm_udp_tunnel_packet* packet);
 static void drop(struct nm_udp_tunnel_reassembly* a);
 static bool expired(const struct nm_udp_tunnel_reassembly* a, uint32_t now);
@@ -147,10 +148,29 @@ void nm_udp_tunnel_reassembler_handle(struct nm_udp_tunnel_reassembler* r, const
         return;
     }
     nm_udp_tunnel_reassembler_expire(r, now);
-    struct nm_udp_tunnel_reassembly* a = find_or_start(r, &packet, now);
-    if (!add_fragment(r, a, &packet)) {
-        drop(a);
-        return;
+    struct nm_udp_tunnel_reassembly* a = find(r, packet.datagramId);
+    if (a != NULL) {
+        if (!add_fragment(r, a, &packet)) {
+            drop(a);
+            return;
+        }
+    } else {
+        // A fragment takes a slot, and with all slots in use the slot of
+        // the oldest reassembly, only when it is accepted as the first
+        // fragment of its reassembly.
+        struct nm_udp_tunnel_reassembly first;
+        memset(&first, 0, sizeof(struct nm_udp_tunnel_reassembly));
+        first.active = true;
+        first.datagramId = packet.datagramId;
+        first.started = now;
+        first.fragmentCount = packet.fragmentCount;
+        if (!add_fragment(r, &first, &packet)) {
+            drop(&first);
+            return;
+        }
+        first.sequence = r->sequence++;
+        a = take_slot(r);
+        *a = first;
     }
     if (a->receivedCount == a->fragmentCount) {
         size_t total = (size_t)(a->fragmentCount - 1) * a->fragmentSize + a->lastSize;
@@ -196,36 +216,34 @@ size_t nm_udp_tunnel_reassembler_count(struct nm_udp_tunnel_reassembler* r)
     return count;
 }
 
-struct nm_udp_tunnel_reassembly* find_or_start(struct nm_udp_tunnel_reassembler* r, const struct nm_udp_tunnel_packet* packet, uint32_t now)
+struct nm_udp_tunnel_reassembly* find(struct nm_udp_tunnel_reassembler* r, uint64_t datagramId)
 {
-    struct nm_udp_tunnel_reassembly* freeSlot = NULL;
+    for (size_t i = 0; i < NM_UDP_TUNNEL_MAX_REASSEMBLIES; i++) {
+        struct nm_udp_tunnel_reassembly* a = &r->reassemblies[i];
+        if (a->active && a->datagramId == datagramId) {
+            return a;
+        }
+    }
+    return NULL;
+}
+
+/**
+ * A free slot, or the slot of the oldest reassembly, which is dropped.
+ */
+struct nm_udp_tunnel_reassembly* take_slot(struct nm_udp_tunnel_reassembler* r)
+{
     struct nm_udp_tunnel_reassembly* oldest = NULL;
     for (size_t i = 0; i < NM_UDP_TUNNEL_MAX_REASSEMBLIES; i++) {
         struct nm_udp_tunnel_reassembly* a = &r->reassemblies[i];
         if (!a->active) {
-            if (freeSlot == NULL) {
-                freeSlot = a;
-            }
-            continue;
-        }
-        if (a->datagramId == packet->datagramId) {
             return a;
         }
         if (oldest == NULL || (int32_t)(a->sequence - oldest->sequence) < 0) {
             oldest = a;
         }
     }
-    struct nm_udp_tunnel_reassembly* a = freeSlot;
-    if (a == NULL) {
-        drop(oldest);
-        a = oldest;
-    }
-    a->active = true;
-    a->datagramId = packet->datagramId;
-    a->started = now;
-    a->sequence = r->sequence++;
-    a->fragmentCount = packet->fragmentCount;
-    return a;
+    drop(oldest);
+    return oldest;
 }
 
 /**
