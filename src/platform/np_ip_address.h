@@ -28,6 +28,13 @@ extern "C" {
 #define np_ip_address_assign_v4 nn_ip_address_assign_v4
 #define np_ip_address_read_v4 nn_ip_address_read_v4
 
+/**
+ * Return true if the two ip addresses are equal. An ipv4 address and its ipv4
+ * mapped ipv6 form are equal: a dual stack socket reports an ipv4 sender in
+ * the mapped form.
+ */
+bool np_ip_address_equal(const struct np_ip_address* a, const struct np_ip_address* b);
+
 #ifdef __cplusplus
 } //extern "C"
 #endif

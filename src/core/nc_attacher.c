@@ -8,6 +8,7 @@
 #include <platform/np_allocator.h>
 #include <platform/np_event_queue_wrapper.h>
 #include <platform/np_logging.h>
+#include <platform/np_udp_wrapper.h>
 
 #include <string.h>
 
@@ -764,40 +765,10 @@ void coap_attach_failed(struct nc_attach_context* ctx)
     }
 }
 
-static void normalize_ip(const struct np_ip_address* in, struct np_ip_address* out)
-{
-    if (np_ip_is_v4_mapped(in)) {
-        np_ip_convert_v4_mapped_to_v4(in, out);
-    } else {
-        *out = *in;
-    }
-}
-
-// Compare endpoints, treating an IPv4 address and its IPv4-mapped IPv6 form
-// as equal: a packet sent to an IPv4 address from a dual stack socket is
-// received from the mapped address.
-static bool endpoints_equal(const struct np_udp_endpoint* a, const struct np_udp_endpoint* b)
-{
-    if (a->port != b->port) {
-        return false;
-    }
-    struct np_ip_address ipA;
-    struct np_ip_address ipB;
-    normalize_ip(&a->ip, &ipA);
-    normalize_ip(&b->ip, &ipB);
-    if (ipA.type != ipB.type) {
-        return false;
-    }
-    if (ipA.type == NABTO_IPV4) {
-        return memcmp(ipA.ip.v4, ipB.ip.v4, sizeof(ipA.ip.v4)) == 0;
-    }
-    return memcmp(ipA.ip.v6, ipB.ip.v6, sizeof(ipA.ip.v6)) == 0;
-}
-
 static bool is_initial_packet_endpoint(struct nc_attach_context* ctx, const struct np_udp_endpoint* ep)
 {
     for (size_t i = 0; i < ctx->initialPacket.endpointsSize; i++) {
-        if (endpoints_equal(&ctx->initialPacket.endpoints[i], ep)) {
+        if (np_udp_endpoint_equal(&ctx->initialPacket.endpoints[i], ep)) {
             return true;
         }
     }
@@ -829,7 +800,7 @@ void nc_attacher_handle_dtls_packet(struct nc_attach_context* ctx, struct np_udp
         // connection will be allowed to die and we will retry.
         ctx->activeEp = *ep;
         ctx->hasActiveEp = true;
-    } else if (!endpoints_equal(&ctx->activeEp, ep)) {
+    } else if (!np_udp_endpoint_equal(&ctx->activeEp, ep)) {
         NABTO_LOG_TRACE(LOG, "Ignoring attach DTLS packet from unexpected endpoint %s:%d",
                         np_ip_address_to_string(&ep->ip), ep->port);
         return;
