@@ -235,30 +235,33 @@ int main(int argc, char** argv)
     printf("READY" NEWLINE);
     fflush(stdout);
 
-    while (true) {
+    // A signal ends the loop after the request at hand, also when requests
+    // keep coming.
+    while (!interrupted) {
         nabto_device_listener_new_authorization_request(authorizationListener, future, &authorizationRequest);
         // The timeout lets the loop see a signal.
         while ((ec = nabto_device_future_timed_wait(future, 200)) == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED && !interrupted) {
         }
         if (ec == NABTO_DEVICE_EC_FUTURE_NOT_RESOLVED) {
-            NabtoDeviceFuture* closeFuture = nabto_device_future_new(device);
-            if (closeFuture != NULL) {
-                nabto_device_close(device, closeFuture);
-                nabto_device_future_wait(closeFuture);
-                nabto_device_future_free(closeFuture);
-            }
-            // Also stops the authorization listener, which resolves the
-            // future.
-            nabto_device_stop(device);
-            nabto_device_future_wait(future);
-            break;
+            // Interrupted while waiting. Stopping the listener resolves the
+            // future, with a request if one came in meanwhile.
+            nabto_device_listener_stop(authorizationListener);
+            ec = nabto_device_future_wait(future);
         }
         if (ec != NABTO_DEVICE_EC_OK) {
             break;
         }
-        nabto_device_authorization_request_verdict(authorizationRequest, is_allowed(authorizationRequest, &args));
+        nabto_device_authorization_request_verdict(authorizationRequest, !interrupted && is_allowed(authorizationRequest, &args));
         nabto_device_authorization_request_free(authorizationRequest);
         authorizationRequest = NULL;
+    }
+    if (interrupted) {
+        NabtoDeviceFuture* closeFuture = nabto_device_future_new(device);
+        if (closeFuture != NULL) {
+            nabto_device_close(device, closeFuture);
+            nabto_device_future_wait(closeFuture);
+            nabto_device_future_free(closeFuture);
+        }
     }
     status = 0;
 
@@ -514,7 +517,13 @@ bool parse_args(int argc, char** argv, struct args* args)
         ok = false;
     }
     n = gopt(options, OPTION_DENY);
-    for (size_t i = 0; i < n && i < MAX_LIST; i++) {
+    if (n > MAX_LIST) {
+        // A dropped entry would be a service which is allowed.
+        printf("At most %d --deny options are supported" NEWLINE, MAX_LIST);
+        ok = false;
+        n = 0;
+    }
+    for (size_t i = 0; i < n; i++) {
         args->deny[i] = gopt_arg_i(options, OPTION_DENY, i);
         args->denySize = i + 1;
     }
