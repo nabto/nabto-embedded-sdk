@@ -36,22 +36,24 @@ static bool cbor_err_not_oom(CborError e) {
 
 np_error_code nm_udp_tunnel_coap_init(struct nm_udp_tunnels* tunnels, struct nc_coap_server_context* server)
 {
+    // Udp tunnels are experimental, so every path starts with /experimental.
+    // The prefix goes away when the feature is no longer experimental.
     nabto_coap_error err = nc_coap_server_add_resource(server, NABTO_COAP_METHOD_GET,
-                                                       (const char*[]){"udp-tunnels", "services", NULL},
+                                                       (const char*[]){"experimental", "udp-tunnels", "services", NULL},
                                                        list_services, tunnels, &tunnels->coapListServices);
     if (err == NABTO_COAP_ERROR_OK) {
         err = nc_coap_server_add_resource(server, NABTO_COAP_METHOD_GET,
-                                          (const char*[]){"udp-tunnels", "services", "{id}", NULL},
+                                          (const char*[]){"experimental", "udp-tunnels", "services", "{id}", NULL},
                                           get_service, tunnels, &tunnels->coapGetService);
     }
     if (err == NABTO_COAP_ERROR_OK) {
         err = nc_coap_server_add_resource(server, NABTO_COAP_METHOD_POST,
-                                          (const char*[]){"udp-tunnels", "services", "{id}", "flows", NULL},
+                                          (const char*[]){"experimental", "udp-tunnels", "services", "{id}", "flows", NULL},
                                           create_flow, tunnels, &tunnels->coapCreateFlow);
     }
     if (err == NABTO_COAP_ERROR_OK) {
         err = nc_coap_server_add_resource(server, NABTO_COAP_METHOD_DELETE,
-                                          (const char*[]){"udp-tunnels", "flows", "{port}", NULL},
+                                          (const char*[]){"experimental", "udp-tunnels", "flows", "{port}", NULL},
                                           delete_flow, tunnels, &tunnels->coapDeleteFlow);
     }
     if (err != NABTO_COAP_ERROR_OK) {
@@ -76,7 +78,7 @@ void nm_udp_tunnel_coap_deinit(struct nm_udp_tunnels* tunnels)
 }
 
 /**
- * CoAP GET /udp-tunnels/services
+ * CoAP GET /experimental/udp-tunnels/services
  */
 void list_services(struct nc_coap_server_request* request, void* data)
 {
@@ -125,7 +127,7 @@ void list_services_iam(bool allow, void* userData1, void* userData2, void* userD
 }
 
 /**
- * CoAP GET /udp-tunnels/services/{id}
+ * CoAP GET /experimental/udp-tunnels/services/{id}
  */
 void get_service(struct nc_coap_server_request* request, void* data)
 {
@@ -209,7 +211,7 @@ void get_service_iam(bool allow, void* userData1, void* userData2, void* userDat
 }
 
 /**
- * CoAP POST /udp-tunnels/services/{id}/flows
+ * CoAP POST /experimental/udp-tunnels/services/{id}/flows
  */
 void create_flow(struct nc_coap_server_request* request, void* data)
 {
@@ -293,7 +295,7 @@ bool nm_udp_tunnel_coap_respond_flow_created(struct nc_coap_server_request* requ
 }
 
 /**
- * CoAP DELETE /udp-tunnels/flows/{port}
+ * CoAP DELETE /experimental/udp-tunnels/flows/{port}
  *
  * Only the flows of the connection making the request can be closed, so
  * there is no IAM check.
