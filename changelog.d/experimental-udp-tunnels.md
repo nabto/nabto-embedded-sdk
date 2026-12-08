@@ -12,5 +12,5 @@
  * * UDP tunnel flows are authorized with the IAM actions
      `UdpTunnel:ListServices`, `UdpTunnel:GetService` and `UdpTunnel:Connect`.
  * `udp_tunnel_device`, the UDP counterpart of `tcp_tunnel_device`, in `apps/`
-   and as a release asset, and the example `simple_udp_tunnel`. Both are
-   experimental.
+   and as a release asset. The example `simple_udp_tunnel` shows the API
+   without access control. Both are experimental.
