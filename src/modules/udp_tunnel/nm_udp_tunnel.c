@@ -32,13 +32,8 @@ np_error_code nm_udp_tunnels_init(struct nm_udp_tunnels* tunnels, struct nc_devi
     tunnels->weakPtrCounter = (void*)(1);
     tunnels->device = device;
 
+    // The CoAP endpoints are registered when the first service is added.
     nc_device_add_connection_events_listener(device, &tunnels->connectionEvents, &connection_event, tunnels);
-
-    np_error_code ec = nm_udp_tunnel_coap_init(tunnels, &device->coapServer);
-    if (ec != NABTO_EC_OK) {
-        nm_udp_tunnels_deinit(tunnels);
-        return ec;
-    }
     return NABTO_EC_OK;
 }
 
@@ -134,6 +129,16 @@ np_error_code nm_udp_tunnel_service_add(struct nm_udp_tunnels* tunnels, const ch
     if (nm_udp_tunnels_find_service(tunnels, id) != NULL) {
         return NABTO_EC_IN_USE;
     }
+    if (tunnels->coapListServices == NULL) {
+        // The endpoints are registered with the first service and not with
+        // the device: The router prefers the literal segment "experimental"
+        // to a parameter, so a device without udp tunnels would otherwise
+        // lose paths such as /{group}/status for the group "experimental".
+        np_error_code ec = nm_udp_tunnel_coap_init(tunnels, &tunnels->device->coapServer);
+        if (ec != NABTO_EC_OK) {
+            return ec;
+        }
+    }
     struct nm_udp_tunnel_service* service = np_calloc(1, sizeof(struct nm_udp_tunnel_service));
     if (service == NULL) {
         return NABTO_EC_OUT_OF_MEMORY;
@@ -182,7 +187,16 @@ np_error_code nm_udp_tunnel_service_add_metadata(struct nm_udp_tunnels* tunnels,
     }
     struct nn_string_map_iterator it = nn_string_map_get(&service->metadata, key);
     if (!nn_string_map_is_end(&it)) {
-        nn_string_map_erase_iterator(&service->metadata, &it);
+        // The value is replaced in place, a failed allocation cannot remove
+        // the old value.
+        char* copy = nn_strdup(value, &service->metadata.allocator);
+        if (copy == NULL) {
+            return NABTO_EC_OUT_OF_MEMORY;
+        }
+        struct nn_string_map_item* item = nn_llist_get_item(&it.it);
+        nn_allocator_free(&service->metadata.allocator, item->value);
+        item->value = copy;
+        return NABTO_EC_OK;
     }
     it = nn_string_map_insert(&service->metadata, key, value);
     if (nn_string_map_is_end(&it)) {

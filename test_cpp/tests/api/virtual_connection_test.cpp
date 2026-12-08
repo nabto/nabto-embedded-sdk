@@ -3,6 +3,7 @@
 #include <nabto/nabto_device.h>
 #include <nabto/nabto_device_virtual.h>
 #include <nabto/nabto_device_test.h>
+#include <nabto/nabto_device_experimental.h>
 
 #include <api/nabto_device_defines.h>
 #include "../spake2/spake2_util.hpp"
@@ -97,12 +98,12 @@ public:
         }
     }
 
-    void setupCoapEndpoint(std::function<void(NabtoDeviceError ec, NabtoDeviceCoapRequest* req)> onRequest)
+    void setupCoapEndpoint(std::function<void(NabtoDeviceError ec, NabtoDeviceCoapRequest* req)> onRequest, const char** path = coapPath)
     {
         onRequest_ = onRequest;
         reqListener_ = nabto_device_listener_new(device_);
         reqFut_ = nabto_device_future_new(device_);
-        BOOST_TEST(nabto_device_coap_init_listener(device_, reqListener_, NABTO_DEVICE_COAP_GET, coapPath) == NABTO_DEVICE_EC_OK);
+        BOOST_TEST(nabto_device_coap_init_listener(device_, reqListener_, NABTO_DEVICE_COAP_GET, path) == NABTO_DEVICE_EC_OK);
         nabto_device_listener_new_coap_request(reqListener_, reqFut_, &request_);
         nabto_device_future_set_callback(reqFut_, &get_request_callback, this);
 
@@ -872,6 +873,56 @@ BOOST_AUTO_TEST_CASE(coap_get_tunnels)
     BOOST_TEST(status == 403); // Tunnels require IAM
 
     nabto_device_virtual_coap_request_free(req);
+}
+
+namespace {
+
+uint16_t virtualGet(nabto::test::TestDevice& td, NabtoDeviceVirtualConnection* conn, const char* path)
+{
+    NabtoDeviceVirtualCoapRequest* req = nabto_device_virtual_coap_request_new(conn, NABTO_DEVICE_COAP_GET, path);
+    BOOST_REQUIRE((req != NULL));
+    NabtoDeviceFuture* fut = nabto_device_future_new(td.device_);
+    nabto_device_virtual_coap_request_execute(req, fut);
+    BOOST_TEST(nabto_device_future_wait(fut) == NABTO_DEVICE_EC_OK);
+    nabto_device_future_free(fut);
+    uint16_t status = 0;
+    BOOST_TEST(nabto_device_virtual_coap_request_get_response_status_code(req, &status) == NABTO_DEVICE_EC_OK);
+    nabto_device_virtual_coap_request_free(req);
+    return status;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(udp_tunnel_routes_do_not_shadow_application_routes)
+{
+    // The udp tunnel endpoints start with the literal segment "experimental"
+    // and the router prefers a literal segment to a parameter without
+    // looking back. A device which adds no udp tunnel service keeps all of
+    // its own routes.
+    const char* appPath[] = { "{group}", "status", NULL };
+    nabto::test::TestDevice td;
+    td.setupCoapEndpoint([&](NabtoDeviceError ec, NabtoDeviceCoapRequest* req) {
+        if (ec == NABTO_DEVICE_EC_OK) {
+            nabto_device_coap_response_set_code(req, 205);
+            nabto_device_coap_response_ready(req);
+            nabto_device_coap_request_free(req);
+        }
+    }, appPath);
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+    BOOST_TEST(virtualGet(td, conn, "/experimental/status") == 205);
+    BOOST_TEST(virtualGet(td, conn, "/other/status") == 205);
+}
+
+BOOST_AUTO_TEST_CASE(udp_tunnel_routes_exist_from_the_first_service)
+{
+    nabto::test::TestDevice td;
+    NabtoDeviceVirtualConnection* conn = td.makeConnection();
+    BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 404);
+    BOOST_TEST(nabto_device_add_udp_tunnel_service(td.device_, "echo", "udp", "127.0.0.1", 7) == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 403); // Tunnels require IAM
+    // The routes stay when the last service is removed.
+    BOOST_TEST(nabto_device_remove_udp_tunnel_service(td.device_, "echo") == NABTO_DEVICE_EC_OK);
+    BOOST_TEST(virtualGet(td, conn, "/experimental/udp-tunnels/services") == 403);
 }
 
 BOOST_AUTO_TEST_CASE(coap_pwd_auth)

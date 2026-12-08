@@ -695,6 +695,38 @@ BOOST_AUTO_TEST_CASE(failed_flow_limit_update_keeps_the_old_limit)
     nn_string_int_map_deinit(&tunnels.limitsByType);
 }
 
+BOOST_AUTO_TEST_CASE(failed_metadata_update_keeps_the_old_value)
+{
+    // The map copies the allocator when it is initialized.
+    nabto::test::FailingAllocator allocator;
+    struct nm_udp_tunnels tunnels;
+    memset(&tunnels, 0, sizeof(tunnels));
+    nn_llist_init(&tunnels.services);
+    struct nm_udp_tunnel_service service;
+    memset(&service, 0, sizeof(service));
+    service.id = (char*)"echo";
+    nn_string_map_init(&service.metadata, np_allocator_get());
+    nn_llist_append(&tunnels.services, &service.servicesNode, &service);
+    BOOST_TEST(nm_udp_tunnel_service_add_metadata(&tunnels, "echo", "key", "old") == NABTO_EC_OK);
+
+    // No other allocation of the update has the size of this value.
+    std::string value(99, 'n');
+    allocator.failSize(value.size() + 1);
+    BOOST_TEST(nm_udp_tunnel_service_add_metadata(&tunnels, "echo", "key", value.c_str()) == NABTO_EC_OUT_OF_MEMORY);
+    allocator.disarm();
+    BOOST_TEST(allocator.failures() > 0u);
+    struct nn_string_map_iterator it = nn_string_map_get(&service.metadata, "key");
+    BOOST_REQUIRE(!nn_string_map_is_end(&it));
+    BOOST_TEST(std::string(nn_string_map_value(&it)) == "old");
+
+    BOOST_TEST(nm_udp_tunnel_service_add_metadata(&tunnels, "echo", "key", value.c_str()) == NABTO_EC_OK);
+    it = nn_string_map_get(&service.metadata, "key");
+    BOOST_REQUIRE(!nn_string_map_is_end(&it));
+    BOOST_TEST(std::string(nn_string_map_value(&it)) == value);
+    BOOST_TEST(nn_string_map_size(&service.metadata) == 1u);
+    nn_string_map_deinit(&service.metadata);
+}
+
 BOOST_AUTO_TEST_CASE(service_host_is_formatted_like_nn)
 {
     // The Host of a service response is formatted into a buffer of its own,

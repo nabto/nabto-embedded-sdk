@@ -242,6 +242,11 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
  * UdpTunnel:Connect with the attributes UdpTunnel:ServiceId and
  * UdpTunnel:ServiceType. Listing services uses UdpTunnel:ListServices.
  *
+ * The CoAP endpoints of the udp tunnels, all below /experimental/udp-tunnels,
+ * are registered when the first service is added and stay until the device
+ * is freed. A device which never adds a service has none of them and its
+ * application can use every CoAP path.
+ *
  * @param device [in]        The device instance.
  * @param serviceId [in]     The unique id of the service, not empty and
  *                           without '/', as it is one CoAP path segment.
