@@ -287,6 +287,15 @@ void bound(np_error_code ec, void* userData)
     }
     struct nc_coap_server_request* request = flow->createRequest;
     flow->createRequest = NULL;
+    if (ec == NABTO_EC_OK && np_udp_get_local_port(&flow->pl->udp, flow->socket) == flow->serviceEndpoint.port) {
+        // The OS picks the port. When the service is not running it can
+        // pick the port of the service, if that is one it hands out. On
+        // that port the flow would get its own packets back and send them
+        // to the client as replies of the service, and the service could
+        // not start. The flow is refused as for a host without a free
+        // port, the next payload of the client asks again.
+        ec = NABTO_EC_ADDRESS_IN_USE;
+    }
     if (ec == NABTO_EC_OK) {
         ec = nc_datagram_listen(&flow->clientConnection->datagrams, &flow->listener, &datagram_received, flow);
     }

@@ -98,6 +98,17 @@ void noPortBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_
     np_completion_event_resolve(completionEvent, NABTO_EC_ADDRESS_IN_USE);
 }
 
+/**
+ * The OS gives a flow the port of its own service, which it can when the
+ * service is not running and its port is one the OS hands out.
+ */
+uint16_t portOfTheService = 0;
+uint16_t servicePortAsLocalPort(struct np_udp_socket* sock)
+{
+    (void)sock;
+    return portOfTheService;
+}
+
 void faultyBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_event* completionEvent)
 {
     (void)sock; (void)port;
@@ -171,7 +182,7 @@ class FlowCloseLog {
 
 FlowCloseLog* FlowCloseLog::instance_ = NULL;
 
-enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, NO_PORT, FAULTY_BIND };
+enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, NO_PORT, FAULTY_BIND, SERVICE_PORT };
 
 /**
  * One flow of the udp tunnel module on a real platform. The client
@@ -203,6 +214,9 @@ class FlowFixture {
                 wrappedUdp.async_bind_port = &noSocketBind;
             } else if (sockets == Sockets::NO_PORT) {
                 wrappedUdp.async_bind_port = &noPortBind;
+            } else if (sockets == Sockets::SERVICE_PORT) {
+                portOfTheService = serviceSocket_.local_endpoint().port();
+                wrappedUdp.get_local_port = &servicePortAsLocalPort;
             } else {
                 wrappedUdp.async_bind_port = &faultyBind;
             }
@@ -652,6 +666,18 @@ BOOST_AUTO_TEST_CASE(flow_without_a_datagram_port_is_429)
 BOOST_AUTO_TEST_CASE(flow_without_a_socket_is_429)
 {
     FlowFixture f(Sockets::NO_SOCKET);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_on_the_port_of_its_service_is_refused)
+{
+    // A flow on the port of its own service would get its own packets back
+    // and send them to the client as replies of the service, and it would
+    // keep the service from starting. The flow is not created, the next
+    // payload of the client asks again and gets another port.
+    FlowFixture f(Sockets::SERVICE_PORT);
     FlowFixture::Response r = f.startFlow();
     BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
     BOOST_TEST(f.flowCount() == 0u);
