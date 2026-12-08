@@ -22,6 +22,7 @@
 
 static void flow_release(struct np_ref* ref);
 static void bound(np_error_code ec, void* userData);
+static bool is_service_port(struct nm_udp_tunnel_flow* flow, uint16_t port);
 static void start_recv(struct nm_udp_tunnel_flow* flow);
 static void recv_ready(np_error_code ec, void* userData);
 static void from_service(struct nm_udp_tunnel_flow* flow, struct np_udp_endpoint* ep, size_t length);
@@ -279,6 +280,24 @@ void flow_release(struct np_ref* ref)
     np_free(flow);
 }
 
+/**
+ * Whether the port is the port of a udp tunnel service of the device, the
+ * one of the flow included, which may have been removed since.
+ */
+bool is_service_port(struct nm_udp_tunnel_flow* flow, uint16_t port)
+{
+    if (port == flow->serviceEndpoint.port) {
+        return true;
+    }
+    struct nm_udp_tunnel_service* service = NULL;
+    NN_LLIST_FOREACH(service, &flow->tunnels->services) {
+        if (service->port == port) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void bound(np_error_code ec, void* userData)
 {
     struct nm_udp_tunnel_flow* flow = userData;
@@ -287,13 +306,14 @@ void bound(np_error_code ec, void* userData)
     }
     struct nc_coap_server_request* request = flow->createRequest;
     flow->createRequest = NULL;
-    if (ec == NABTO_EC_OK && np_udp_get_local_port(&flow->pl->udp, flow->socket) == flow->serviceEndpoint.port) {
-        // The OS picks the port. When the service is not running it can
-        // pick the port of the service, if that is one it hands out. On
-        // that port the flow would get its own packets back and send them
-        // to the client as replies of the service, and the service could
-        // not start. The flow is refused as for a host without a free
-        // port, the next payload of the client asks again.
+    if (ec == NABTO_EC_OK && is_service_port(flow, np_udp_get_local_port(&flow->pl->udp, flow->socket))) {
+        // The OS picks the port. When a service is not running it can pick
+        // the port of that service, if that is one it hands out. On the
+        // port of its own service the flow would get its own packets back
+        // and send them to the client as replies of the service, and on
+        // the port of any service it would keep that service from
+        // starting. The flow is refused as for a host without a free port,
+        // the next payload of the client asks again.
         ec = NABTO_EC_ADDRESS_IN_USE;
     }
     if (ec == NABTO_EC_OK) {

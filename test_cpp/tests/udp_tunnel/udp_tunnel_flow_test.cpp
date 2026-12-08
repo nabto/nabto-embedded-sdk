@@ -99,6 +99,22 @@ void noPortBind(struct np_udp_socket* sock, uint16_t port, struct np_completion_
 }
 
 /**
+ * Reads which fail without taking a packet from the socket, as many as the
+ * test asks for. Both counters are used on the thread of the platform.
+ */
+int readsToFail = 0;
+int failedReads = 0;
+np_error_code failingRecvFrom(struct np_udp_socket* sock, struct np_udp_endpoint* ep, uint8_t* buffer, size_t bufferSize, size_t* recvSize)
+{
+    if (readsToFail > 0) {
+        readsToFail--;
+        failedReads++;
+        return NABTO_EC_UDP_SOCKET_ERROR;
+    }
+    return realUdp->recv_from(sock, ep, buffer, bufferSize, recvSize);
+}
+
+/**
  * The OS gives a flow the port of its own service, which it can when the
  * service is not running and its port is one the OS hands out.
  */
@@ -182,7 +198,7 @@ class FlowCloseLog {
 
 FlowCloseLog* FlowCloseLog::instance_ = NULL;
 
-enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, NO_PORT, FAULTY_BIND, SERVICE_PORT };
+enum class Sockets { REAL, WINDOWS, BROKEN, NO_SOCKET, NO_PORT, FAULTY_BIND, SERVICE_PORT, FAILING_READS };
 
 /**
  * One flow of the udp tunnel module on a real platform. The client
@@ -217,6 +233,10 @@ class FlowFixture {
             } else if (sockets == Sockets::SERVICE_PORT) {
                 portOfTheService = serviceSocket_.local_endpoint().port();
                 wrappedUdp.get_local_port = &servicePortAsLocalPort;
+            } else if (sockets == Sockets::FAILING_READS) {
+                readsToFail = 0;
+                failedReads = 0;
+                wrappedUdp.recv_from = &failingRecvFrom;
             } else {
                 wrappedUdp.async_bind_port = &faultyBind;
             }
@@ -231,6 +251,8 @@ class FlowFixture {
         tunnels_.fragmentThreshold = NM_UDP_TUNNEL_DEFAULT_FRAGMENT_THRESHOLD;
         tunnels_.idleTimeoutMs = 120000;
         nn_llist_init(&tunnels_.flows);
+        nn_llist_init(&tunnels_.services);
+        memset(&otherService_, 0, sizeof(otherService_));
         memset(&service_, 0, sizeof(service_));
         service_.address.type = NABTO_IPV4;
         service_.address.ip.v4[0] = 127;
@@ -238,6 +260,7 @@ class FlowFixture {
         service_.port = serviceSocket_.local_endpoint().port();
         service_.id = (char*)"echo";
         service_.type = (char*)"udp";
+        nn_llist_append(&tunnels_.services, &service_.servicesNode, &service_);
         memset(&connection_, 0, sizeof(connection_));
         connection_.connectionRef = 1;
         nm_udp_tunnel_reassembler_init(&clientReassembler_, NM_UDP_TUNNEL_MAX_MAX_DATAGRAM_SIZE);
@@ -332,6 +355,18 @@ class FlowFixture {
     }
 
     struct nm_udp_tunnels* tunnels() { return &tunnels_; }
+
+    /**
+     * A second service of the device, on the same host.
+     */
+    void addOtherService(uint16_t port)
+    {
+        otherService_.address = service_.address;
+        otherService_.port = port;
+        otherService_.id = (char*)"other";
+        otherService_.type = (char*)"udp";
+        nn_llist_append(&tunnels_.services, &otherService_.servicesNode, &otherService_);
+    }
 
     struct np_platform* platform() { return pl_; }
 
@@ -496,6 +531,7 @@ class FlowFixture {
     struct nc_client_connection* clientConnection_ = NULL;
     struct nm_udp_tunnels tunnels_;
     struct nm_udp_tunnel_service service_;
+    struct nm_udp_tunnel_service otherService_;
     struct nm_udp_tunnel_connection connection_;
     std::vector<struct nc_coap_server_request*> requests_;
     std::promise<Response> responded_;
@@ -643,6 +679,33 @@ BOOST_AUTO_TEST_CASE(flow_survives_a_batch_of_failed_reads)
     BOOST_TEST(f.flowCount() == 1u);
 }
 
+BOOST_AUTO_TEST_CASE(flow_reads_on_after_more_failed_reads_than_one_wakeup_makes)
+{
+    // 20 reads fail, which is more than the 16 reads of one wakeup, so the
+    // flow has to wait for the socket again and read on. The reply which
+    // is in the socket all the time arrives after them.
+    FlowFixture f(Sockets::FAILING_READS);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_REQUIRE(r.code == NABTO_COAP_CODE(2,01));
+    uint64_t port = FlowFixture::datagramPort(r);
+    f.fromClient(port, std::vector<uint8_t>(3, 0x01));
+    std::vector<uint8_t> received;
+    boost::asio::ip::udp::endpoint flowEndpoint;
+    BOOST_REQUIRE(f.serviceReceive(received, flowEndpoint));
+
+    std::vector<uint8_t> small = { 's', 'm', 'a', 'l', 'l' };
+    f.run([&]() {
+        readsToFail = 20;
+        failedReads = 0;
+        f.serviceSend(flowEndpoint, small);
+    });
+    BOOST_TEST(f.waitForPayloadToClient(small));
+    int failed = 0;
+    f.run([&]() { failed = failedReads; });
+    BOOST_TEST(failed == 20);
+    BOOST_TEST(f.flowCount() == 1u);
+}
+
 BOOST_AUTO_TEST_CASE(flow_closes_when_its_socket_fails)
 {
     FlowFixture f(Sockets::BROKEN);
@@ -678,6 +741,18 @@ BOOST_AUTO_TEST_CASE(flow_on_the_port_of_its_service_is_refused)
     // keep the service from starting. The flow is not created, the next
     // payload of the client asks again and gets another port.
     FlowFixture f(Sockets::SERVICE_PORT);
+    FlowFixture::Response r = f.startFlow();
+    BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
+    BOOST_TEST(f.flowCount() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(flow_on_the_port_of_another_service_is_refused)
+{
+    // The same for the port of every other udp tunnel service of the
+    // device: a flow on it would keep that service from starting.
+    FlowFixture f(Sockets::SERVICE_PORT);
+    f.addOtherService(40123);
+    portOfTheService = 40123;
     FlowFixture::Response r = f.startFlow();
     BOOST_TEST(r.code == NABTO_COAP_CODE(4,29));
     BOOST_TEST(f.flowCount() == 0u);
