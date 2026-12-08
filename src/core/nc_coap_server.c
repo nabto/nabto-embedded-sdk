@@ -19,7 +19,7 @@
 // is reassembled in memory before the resource handler sees it, so without a
 // limit one peer can make the device allocate memory until it runs out
 // (sc-4796). A larger request is answered with 4.13 Request Entity Too Large.
-static const size_t nc_coap_server_max_request_payload = 1024 * 1024;
+static const size_t nc_coap_server_max_request_payload = (size_t)1024 * 1024;
 
 void nc_coap_server_set_infinite_stamp(struct nc_coap_server_context* ctx);
 static void nc_coap_server_event_deferred(struct nc_coap_server_context* ctx);
