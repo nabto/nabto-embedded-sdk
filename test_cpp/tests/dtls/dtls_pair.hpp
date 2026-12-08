@@ -86,12 +86,16 @@ class DtlsPair {
             (void)ec;
             ((std::promise<void>*)d)->set_value();
         }, &closed_, &owner().ref);
+        // Results are collected on the event thread and checked here, on
+        // the test thread.
+        std::vector<np_error_code> sendResults;
         runOnEventThread([&]() {
             for (auto& q : queued_) {
-                BOOST_TEST(pl_->dtlsS.async_send_data(pl_, srvConn_, q.get()) == NABTO_EC_OK);
+                sendResults.push_back(pl_->dtlsS.async_send_data(pl_, srvConn_, q.get()));
             }
             pl_->dtlsS.async_close(pl_, srvConn_, &closeEv_);
         });
+        BOOST_TEST(sendResults == std::vector<np_error_code>(count, NABTO_EC_OK), boost::test_tools::per_element());
         return closed_.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     }
 
@@ -104,10 +108,23 @@ class DtlsPair {
     {
         const std::string& cert = localhostMultiNabtoNetCert;
         const std::string& key = privateKey;
+        // The setup runs on the event thread. A failed step ends it and is
+        // reported on the test thread: An assertion which throws on the
+        // event thread would leave this thread waiting for ever.
+        const char* failedStep = NULL;
         runOnEventThread([&]() {
-            BOOST_REQUIRE(pl_->dtlsS.create(pl_, &srv_) == NABTO_EC_OK);
-            BOOST_REQUIRE(pl_->dtlsS.set_keys(srv_, (const unsigned char*)cert.c_str(), cert.size(), (const unsigned char*)key.c_str(), key.size()) == NABTO_EC_OK);
-            BOOST_REQUIRE(pl_->dtlsC.set_keys(pl_, (const unsigned char*)cert.c_str(), cert.size(), (const unsigned char*)key.c_str(), key.size()) == NABTO_EC_OK);
+            if (pl_->dtlsS.create(pl_, &srv_) != NABTO_EC_OK) {
+                failedStep = "create the dtls server";
+                return;
+            }
+            if (pl_->dtlsS.set_keys(srv_, (const unsigned char*)cert.c_str(), cert.size(), (const unsigned char*)key.c_str(), key.size()) != NABTO_EC_OK) {
+                failedStep = "set the keys of the dtls server";
+                return;
+            }
+            if (pl_->dtlsC.set_keys(pl_, (const unsigned char*)cert.c_str(), cert.size(), (const unsigned char*)key.c_str(), key.size()) != NABTO_EC_OK) {
+                failedStep = "set the keys of the dtls client";
+                return;
+            }
 
             struct np_communication_buffer* (*allocate)(void) = pl_->buf.allocate;
             if (noBuffersForCreate) {
@@ -116,11 +133,19 @@ class DtlsPair {
             np_error_code srvEc = pl_->dtlsS.create_connection(srv_, &srvConn_, &DtlsPair::serverSender, &DtlsPair::serverData, &DtlsPair::serverEvent, this);
             np_error_code cliEc = pl_->dtlsC.create_client_connection(pl_, &cli_, &DtlsPair::clientSender, &DtlsPair::clientData, &DtlsPair::clientEvent, this);
             pl_->buf.allocate = allocate;
-            BOOST_REQUIRE(srvEc == NABTO_EC_OK);
-            BOOST_REQUIRE(cliEc == NABTO_EC_OK);
-
-            BOOST_REQUIRE(pl_->dtlsC.connect(cli_) == NABTO_EC_OK);
+            if (srvEc != NABTO_EC_OK) {
+                failedStep = "create the server connection";
+                return;
+            }
+            if (cliEc != NABTO_EC_OK) {
+                failedStep = "create the client connection";
+                return;
+            }
+            if (pl_->dtlsC.connect(cli_) != NABTO_EC_OK) {
+                failedStep = "connect the client";
+            }
         });
+        BOOST_REQUIRE_MESSAGE(failedStep == NULL, "dtls setup failed: could not " << (failedStep != NULL ? failedStep : ""));
         BOOST_REQUIRE(handshake_.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     }
 

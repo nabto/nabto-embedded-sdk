@@ -254,13 +254,27 @@ BOOST_AUTO_TEST_CASE(datagram_is_dispatched_to_its_port)
     DatagramFixture f;
     struct nc_datagram_listener a;
     struct nc_datagram_listener b;
+    // One log for each listener, so a datagram given to the wrong listener
+    // is seen.
+    typedef std::vector<std::vector<uint8_t> > Log;
+    Log receivedA;
+    Log receivedB;
+    nc_datagram_receive_callback toLog = [](const uint8_t* payload, size_t payloadLength, void* data) {
+        ((Log*)data)->emplace_back(payload, payload + payloadLength);
+    };
     f.run([&]() {
-        nc_datagram_listen(&f.dc_, &a, &DatagramFixture::receive, &f);
-        nc_datagram_listen(&f.dc_, &b, &DatagramFixture::receive, &f);
+        nc_datagram_listen(&f.dc_, &a, toLog, &receivedA);
+        nc_datagram_listen(&f.dc_, &b, toLog, &receivedB);
     });
+    BOOST_REQUIRE(a.port != b.port);
     f.handle(packet(b.port, {1, 2, 3}));
-    BOOST_REQUIRE(f.received_.size() == 1u);
-    BOOST_TEST(f.received_[0] == std::vector<uint8_t>({1, 2, 3}));
+    BOOST_TEST(receivedA.empty());
+    BOOST_REQUIRE(receivedB.size() == 1u);
+    BOOST_TEST(receivedB[0] == std::vector<uint8_t>({1, 2, 3}));
+    f.handle(packet(a.port, {4}));
+    BOOST_REQUIRE(receivedA.size() == 1u);
+    BOOST_TEST(receivedA[0] == std::vector<uint8_t>({4}));
+    BOOST_TEST(receivedB.size() == 1u);
     f.run([&]() {
         nc_datagram_listener_remove(&a);
         nc_datagram_listener_remove(&b);
