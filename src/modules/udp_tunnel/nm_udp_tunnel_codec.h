@@ -111,8 +111,11 @@ struct nm_udp_tunnel_reassembly {
 typedef void (*nm_udp_tunnel_deliver_callback)(const uint8_t* payload, size_t length, void* userData);
 
 /**
- * Reassembles fragmented udp payloads of one flow. The memory it uses is
- * bounded by NM_UDP_TUNNEL_MAX_REASSEMBLIES times maxDatagramSize.
+ * Reassembles fragmented udp payloads of one flow. The memory it holds is
+ * bounded by NM_UDP_TUNNEL_MAX_REASSEMBLIES times maxDatagramSize. When the
+ * final fragment of a payload arrives before the others it is kept beside
+ * the buffer of the payload for the moment it takes to copy it in, at most
+ * half of maxDatagramSize.
  */
 struct nm_udp_tunnel_reassembler {
     struct nm_udp_tunnel_reassembly reassemblies[NM_UDP_TUNNEL_MAX_REASSEMBLIES];

@@ -10,6 +10,7 @@ static bool varint_read(const uint8_t* buffer, size_t length, uint64_t* value, s
 
 static struct nm_udp_tunnel_reassembly* find(struct nm_udp_tunnel_reassembler* r, uint64_t datagramId);
 static struct nm_udp_tunnel_reassembly* take_slot(struct nm_udp_tunnel_reassembler* r);
+static bool can_start(const struct nm_udp_tunnel_reassembler* r, const struct nm_udp_tunnel_packet* packet);
 static bool add_fragment(struct nm_udp_tunnel_reassembler* r, struct nm_udp_tunnel_reassembly* a, const struct nm_udp_tunnel_packet* packet);
 static void drop(struct nm_udp_tunnel_reassembly* a);
 static bool expired(const struct nm_udp_tunnel_reassembly* a, uint32_t now);
@@ -156,21 +157,22 @@ void nm_udp_tunnel_reassembler_handle(struct nm_udp_tunnel_reassembler* r, const
         }
     } else {
         // A fragment takes a slot, and with all slots in use the slot of
-        // the oldest reassembly, only when it is accepted as the first
-        // fragment of its reassembly.
-        struct nm_udp_tunnel_reassembly first;
-        memset(&first, 0, sizeof(struct nm_udp_tunnel_reassembly));
-        first.active = true;
-        first.datagramId = packet.datagramId;
-        first.started = now;
-        first.fragmentCount = packet.fragmentCount;
-        if (!add_fragment(r, &first, &packet)) {
-            drop(&first);
+        // the oldest reassembly, only if it can be the first fragment of a
+        // reassembly. The slot is taken before memory is allocated for the
+        // fragment, so the memory bound holds while a slot is replaced.
+        if (!can_start(r, &packet)) {
             return;
         }
-        first.sequence = r->sequence++;
         a = take_slot(r);
-        *a = first;
+        a->active = true;
+        a->datagramId = packet.datagramId;
+        a->started = now;
+        a->sequence = r->sequence++;
+        a->fragmentCount = packet.fragmentCount;
+        if (!add_fragment(r, a, &packet)) {
+            drop(a);
+            return;
+        }
     }
     if (a->receivedCount == a->fragmentCount) {
         size_t total = (size_t)(a->fragmentCount - 1) * a->fragmentSize + a->lastSize;
@@ -225,6 +227,25 @@ struct nm_udp_tunnel_reassembly* find(struct nm_udp_tunnel_reassembler* r, uint6
         }
     }
     return NULL;
+}
+
+/**
+ * Whether a fragment can be the first fragment of a reassembly: it has data
+ * and a payload which is not larger than maxDatagramSize can contain it.
+ */
+bool can_start(const struct nm_udp_tunnel_reassembler* r, const struct nm_udp_tunnel_packet* packet)
+{
+    size_t length = packet->dataLength;
+    size_t lastIndex = (size_t)packet->fragmentCount - 1;
+    if (length == 0) {
+        return false;
+    }
+    if (packet->fragmentIndex == lastIndex) {
+        // The fragments before the final one are at least as large as it.
+        return length <= r->maxDatagramSize / packet->fragmentCount;
+    }
+    // The final fragment has at least one byte.
+    return r->maxDatagramSize >= 1 && length <= (r->maxDatagramSize - 1) / lastIndex;
 }
 
 /**

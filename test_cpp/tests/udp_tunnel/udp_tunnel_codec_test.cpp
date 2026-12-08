@@ -1,9 +1,14 @@
 #include <boost/test/unit_test.hpp>
 
 #include <modules/udp_tunnel/nm_udp_tunnel_codec.h>
+#include <platform/np_allocator.h>
 
 #include <nlohmann/json.hpp>
 
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdlib.h>
 #include <string>
 #include <vector>
 
@@ -61,6 +66,83 @@ std::string resultName(enum nm_udp_tunnel_split_result r)
     }
     return "";
 }
+
+/**
+ * Counts the bytes allocated through the platform allocator and not freed
+ * yet, and keeps the largest count.
+ */
+class PeakAllocator {
+ public:
+    PeakAllocator()
+    {
+        original_ = *np_allocator_get();
+        struct nn_allocator counting;
+        counting.calloc = &PeakAllocator::callocImpl;
+        counting.free = &PeakAllocator::freeImpl;
+        instance() = this;
+        np_allocator_set(&counting);
+    }
+
+    ~PeakAllocator()
+    {
+        np_allocator_set(&original_);
+        instance() = nullptr;
+    }
+
+    size_t peak()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return peak_;
+    }
+
+    size_t live()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return bytes_;
+    }
+
+ private:
+    static void* callocImpl(size_t n, size_t size)
+    {
+        void* ptr = calloc(n, size);
+        PeakAllocator* self = instance();
+        if (self != nullptr && ptr != NULL) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->live_[ptr] = n * size;
+            self->bytes_ += n * size;
+            if (self->bytes_ > self->peak_) {
+                self->peak_ = self->bytes_;
+            }
+        }
+        return ptr;
+    }
+
+    static void freeImpl(void* ptr)
+    {
+        PeakAllocator* self = instance();
+        if (self != nullptr) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            auto it = self->live_.find(ptr);
+            if (it != self->live_.end()) {
+                self->bytes_ -= it->second;
+                self->live_.erase(it);
+            }
+        }
+        free(ptr);
+    }
+
+    static PeakAllocator*& instance()
+    {
+        static PeakAllocator* instance = nullptr;
+        return instance;
+    }
+
+    struct nn_allocator original_;
+    std::mutex mutex_;
+    std::map<void*, size_t> live_;
+    size_t bytes_ = 0;
+    size_t peak_ = 0;
+};
 
 class Receiver {
  public:
@@ -254,8 +336,10 @@ BOOST_AUTO_TEST_CASE(fragment_which_starts_no_reassembly_does_not_evict)
 {
     // All four slots are in use. A fragment of a new datagramId which
     // cannot be the first fragment of a reassembly takes no slot: an empty
-    // one, and one which alone makes the payload larger than
-    // MaxDatagramSize.
+    // one, and one which makes the payload larger than MaxDatagramSize,
+    // alone or since the fragments before a final fragment are at least
+    // as large as it (3 fragments with a final one of 700 bytes are at
+    // least 2100 bytes).
     Receiver r(2048);
     for (uint8_t id = 1; id <= 4; id++) {
         r.handle(fragment(id, 0, 2, 10, id), id);
@@ -264,6 +348,8 @@ BOOST_AUTO_TEST_CASE(fragment_which_starts_no_reassembly_does_not_evict)
     r.handle(fragment(10, 1, 2, 0, 10), 5);
     r.handle(fragment(11, 0, 2, 2048, 11), 5);
     r.handle(fragment(12, 1, 2, 2049, 12), 5);
+    r.handle(fragment(13, 2, 3, 700, 13), 5);
+    r.handle(fragment(14, 1, 2, 1025, 14), 5);
     BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 4u);
     for (uint8_t id = 1; id <= 4; id++) {
         r.handle(fragment(id, 1, 2, 5, id), 6);
@@ -278,6 +364,27 @@ BOOST_AUTO_TEST_CASE(fragment_which_starts_no_reassembly_does_not_evict)
     BOOST_TEST(r.delivered_.size() == 4u);
     r.handle(fragment(5, 1, 2, 5, 5), 8);
     BOOST_TEST(r.delivered_.size() == 5u);
+}
+
+BOOST_AUTO_TEST_CASE(replacing_the_oldest_reassembly_stays_within_the_memory_bound)
+{
+    // Four reassemblies hold a buffer of MaxDatagramSize each. The fragment
+    // of a fifth datagramId replaces the oldest one: its buffer is freed
+    // before the new one is allocated, so the reassembler never holds more
+    // than 4 times MaxDatagramSize.
+    PeakAllocator allocator;
+    {
+        Receiver r(2048);
+        for (uint8_t id = 1; id <= 4; id++) {
+            r.handle(fragment(id, 0, 2, 1024, id), id);
+        }
+        BOOST_TEST(allocator.live() == 4u * 2048u);
+        r.handle(fragment(5, 0, 2, 1024, 5), 5);
+        BOOST_TEST(nm_udp_tunnel_reassembler_count(&r.r_) == 4u);
+        BOOST_TEST(allocator.live() == 4u * 2048u);
+        BOOST_TEST(allocator.peak() == 4u * 2048u);
+    }
+    BOOST_TEST(allocator.live() == 0u);
 }
 
 BOOST_AUTO_TEST_CASE(reassembly_memory_is_bounded_by_max_datagram_size)
