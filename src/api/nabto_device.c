@@ -73,6 +73,19 @@ const char* NABTO_DEVICE_API nabto_device_version(void)
     return nc_version();
 }
 
+/**
+ * The constructor failed after the udp tunnel module was initialized.
+ * nabto_device_free skips the module deinit of nabto_device_stop once
+ * closing is set, so the module is deinitialized here, as nabto_device_stop
+ * does it.
+ */
+static void nabto_device_new_deinit_udp_tunnels(struct nabto_device_context* dev)
+{
+    nabto_device_threads_mutex_lock(dev->eventMutex);
+    nm_udp_tunnels_deinit(&dev->udpTunnels);
+    nabto_device_threads_mutex_unlock(dev->eventMutex);
+}
+
 void nabto_device_new_resolve_failure(struct nabto_device_context* dev)
 {
     dev->closing = true;
@@ -194,12 +207,28 @@ NabtoDevice* NABTO_DEVICE_API nabto_device_new(void)
         }
     }
 
+    ec = nm_udp_tunnels_init(&dev->udpTunnels, &dev->core);
+    if (ec != NABTO_EC_OK) {
+        NABTO_LOG_ERROR(LOG, "Failed to start udp tunnelling module");
+        // nabto_device_free skips the module deinit of nabto_device_stop
+        // once closing is set, so the tcp tunnels initialized above are
+        // deinitialized here.
+        if (pl->tcp.mptr != NULL) {
+            nabto_device_threads_mutex_lock(dev->eventMutex);
+            nm_tcp_tunnels_deinit(&dev->tcpTunnels);
+            nabto_device_threads_mutex_unlock(dev->eventMutex);
+        }
+        nabto_device_new_resolve_failure(dev);
+        return NULL;
+    }
+
     nn_llist_init(&dev->listeners);
 
 #if defined(NABTO_DEVICE_FUTURE_QUEUE)
     ec = nabto_device_future_queue_init(&dev->futureQueue);
     if (ec != NABTO_EC_OK) {
         NABTO_LOG_ERROR(LOG, "Failed to start future_queue");
+        nabto_device_new_deinit_udp_tunnels(dev);
         nabto_device_new_resolve_failure(dev);
         return NULL;
     }
@@ -207,6 +236,7 @@ NabtoDevice* NABTO_DEVICE_API nabto_device_new(void)
 
     ec = np_completion_event_init(&dev->pl.eq, &dev->platformCloseEvent, nabto_device_platform_closed_cb, dev, &dev->core.ref);
     if (ec != NABTO_EC_OK) {
+        nabto_device_new_deinit_udp_tunnels(dev);
         nabto_device_new_resolve_failure(dev);
         return NULL;
     }
@@ -232,6 +262,7 @@ void NABTO_DEVICE_API nabto_device_stop(NabtoDevice* device)
     if (dev->pl.tcp.mptr != NULL) {
         nm_tcp_tunnels_deinit(&dev->tcpTunnels);
     }
+    nm_udp_tunnels_deinit(&dev->udpTunnels);
     nc_device_stop(&dev->core);
 
     dev->closing = true;

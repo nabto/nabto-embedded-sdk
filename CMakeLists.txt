@@ -308,6 +308,7 @@ endif()
 
 add_subdirectory(src/modules/mdns)
 add_subdirectory(src/modules/tcp_tunnel)
+add_subdirectory(src/modules/udp_tunnel)
 add_subdirectory(src/modules/logging/test)
 add_subdirectory(src/modules/iam)
 add_subdirectory(src/modules/libevent)
@@ -359,6 +360,7 @@ if (DEVICE_BUILD_EXAMPLES)
   add_subdirectory(examples/simple_coap)
   add_subdirectory(examples/simple_mdns)
   add_subdirectory(examples/simple_tunnel)
+  add_subdirectory(examples/simple_udp_tunnel)
   add_subdirectory(examples/simple_push)
   add_subdirectory(examples/simple_service_invocation)
   add_subdirectory(examples/simple_speed_test)
@@ -370,6 +372,7 @@ endif()
 
 if (DEVICE_BUILD_APPS)
   add_subdirectory(apps/tcp_tunnel_device)
+  add_subdirectory(apps/udp_tunnel_device)
 endif()
 
 

@@ -82,6 +82,7 @@ set(ne_core_src
   ${root_dir}/src/core/nc_rendezvous.c
   ${root_dir}/src/core/nc_stun.c
   ${root_dir}/src/core/nc_packet.c
+  ${root_dir}/src/core/nc_datagram.c
   ${root_dir}/src/core/nc_keep_alive.c
   ${root_dir}/src/core/nc_attacher.c
   ${root_dir}/src/core/nc_attacher_watchdog.c
@@ -122,6 +123,7 @@ set(ne_api_src
   ${root_dir}/src/api/nabto_device_future.c
   ${root_dir}/src/api/nabto_device_tcp_probe.c
   ${root_dir}/src/api/nabto_device_tcp_tunnelling.c
+  ${root_dir}/src/api/nabto_device_udp_tunnelling.c
   ${root_dir}/src/api/nabto_device_error.c
   ${root_dir}/src/api/nabto_device_integration.c
   ${root_dir}/src/api/nabto_device_password_authentication.c
@@ -225,6 +227,13 @@ set(ne_tcp_tunnels_src
   ${root_dir}/src/modules/tcp_tunnel/nm_tcp_tunnel.c
   )
 
+set(ne_udp_tunnels_src
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel.c
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_coap.c
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_codec.c
+  ${root_dir}/src/modules/udp_tunnel/nm_udp_tunnel_flow.c
+  )
+
 set(ne_communication_buffer_src
   ${root_dir}/src/modules/communication_buffer/nm_communication_buffer.c
   )
@@ -292,6 +301,7 @@ set(ne_required_src
   ${ne_mbedtls_src}
   ${ne_mbedtls_module_src}
   ${ne_tcp_tunnels_src}
+  ${ne_udp_tunnels_src}
   ${ne_communication_buffer_src}
 )
 
@@ -310,6 +320,7 @@ set(ne_required_src_no_tls
   ${ne_tinycbor_src}
   ${ne_nn_src}
   ${ne_tcp_tunnels_src}
+  ${ne_udp_tunnels_src}
   ${ne_communication_buffer_src}
 )
 

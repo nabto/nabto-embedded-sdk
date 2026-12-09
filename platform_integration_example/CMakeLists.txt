@@ -23,6 +23,7 @@ target_link_libraries( nabto_device_select_unix
   nm_unix
   nm_communication_buffer
   nm_tcp_tunnel
+  nm_udp_tunnel
   nm_threads_unix
   nm_logging_api
   )

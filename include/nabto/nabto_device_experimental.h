@@ -207,6 +207,209 @@ NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API nabto_device_stream_s
 
 
 
+/*************************
+ * Udp tunnels
+ *************************/
+
+/**
+ * @intro UDP Tunnelling
+ *
+ * The UDP Tunnelling API makes UDP services on the device's network available to clients through a
+ * Nabto connection. The device application adds the services, each a host and a UDP port. A client
+ * opens a tunnel to a service by its id and gets a local UDP port, and an existing UDP client
+ * application talks to the service by sending to that port. Neither the client application nor the
+ * service has to know about Nabto. See the [UDP tunnel
+ * guide](/docs/developer/guides/udp-tunnels/intro.html) for an introduction.
+ *
+ * UDP tunnels are unreliable like UDP itself: Packets can be lost and reordered. A packet which is
+ * delivered is delivered exactly as it was sent. Use the [TCP tunnel
+ * feature](/docs/developer/api-reference/embedded-device-sdk/tcp_tunnelling/Introduction.html) for
+ * TCP services.
+ *
+ * The device decides who can use a service through the authorization API, with the actions
+ * UdpTunnel:ListServices, UdpTunnel:GetService and UdpTunnel:Connect.
+ *
+ * The UDP Tunnelling API is experimental, it is declared in nabto_device_experimental.h and can
+ * change in future releases without notice.
+ */
+
+/**
+ * Add a udp tunnel service to the device. A client opens flows to the
+ * service, each flow tunnels the udp packets of one udp source on the client
+ * side to host:port in datagrams on the connection.
+ *
+ * Flows are authorized by the IAM actions UdpTunnel:GetService and
+ * UdpTunnel:Connect with the attributes UdpTunnel:ServiceId and
+ * UdpTunnel:ServiceType. Listing services uses UdpTunnel:ListServices.
+ *
+ * The CoAP endpoints of the udp tunnels, all below /experimental/udp-tunnels,
+ * are registered when the first service is added and stay until the device
+ * is freed. A device which never adds a service has none of them and its
+ * application can use every CoAP path. From the first service on,
+ * "experimental" is a path segment of the SDK, like "iam" and "tcp-tunnels":
+ * an application route with a parameter as its first segment, such as
+ * /{name}/status, no longer matches a path which starts with /experimental.
+ *
+ * @param device [in]        The device instance.
+ * @param serviceId [in]     The unique id of the service, not empty, without
+ *                           '/' and at most 255 bytes, as it is one CoAP
+ *                           path segment.
+ * @param serviceType [in]   The type of the service, e.g. dns, rtp, wireguard.
+ * @param host [in]          The IPv4 address of the udp service, e.g. "127.0.0.1".
+ * @param port [in]          The udp port of the service.
+ * @retval NABTO_DEVICE_EC_OK if the service was added.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if the host could not be parsed as IPv4
+ *         or the id is empty, contains '/' or is longer than 255 bytes.
+ * @retval NABTO_DEVICE_EC_IN_USE if a service with the id exists.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the service could not be allocated.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_add_udp_tunnel_service(NabtoDevice* device, const char* serviceId, const char* serviceType, const char* host, uint16_t port);
+
+/**
+ * Remove a udp tunnel service. Its open flows are closed.
+ *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service to remove.
+ * @retval NABTO_DEVICE_EC_OK if the service was removed.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_remove_udp_tunnel_service(NabtoDevice* device, const char* serviceId);
+
+/**
+ * Add a key-value pair to the metadata of a udp tunnel service. An existing
+ * value for the key is overwritten.
+ *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service.
+ * @param key [in]        The key of the pair.
+ * @param value [in]      The value of the pair.
+ * @retval NABTO_DEVICE_EC_OK if the key-value pair was added.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if key or value is NULL.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the pair could not be stored.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_add_udp_tunnel_service_metadata(NabtoDevice* device, const char* serviceId, const char* key, const char* value);
+
+/**
+ * Remove a key-value pair from the metadata of a udp tunnel service.
+ *
+ * @param device [in]     The device instance.
+ * @param serviceId [in]  The id of the service.
+ * @param key [in]        The key of the pair.
+ * @retval NABTO_DEVICE_EC_OK if the pair was removed or did not exist.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if key is NULL.
+ * @retval NABTO_DEVICE_EC_NOT_FOUND if the service was not found.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_remove_udp_tunnel_service_metadata(NabtoDevice* device, const char* serviceId, const char* key);
+
+/**
+ * Limit the number of concurrent udp tunnel flows to services of a type.
+ * The device allows at most 32 flows in total regardless of this limit. A
+ * flow request above a limit is answered with 429. Existing flows are not
+ * closed when a limit is lowered.
+ *
+ * @param device [in]       The device instance.
+ * @param serviceType [in]  The type of services to limit.
+ * @param limit [in]        The largest number of flows to services of the type.
+ * @retval NABTO_DEVICE_EC_OK if the limit is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if serviceType is NULL.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if the limit could not be stored.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_limit_udp_tunnel_flows(NabtoDevice* device, const char* serviceType, size_t limit);
+
+/**
+ * Set the idle timeout of udp tunnel flows. A flow without traffic in either
+ * direction for this long is closed. The client is told the value when it
+ * creates a flow, so a new value applies to flows created afterwards. The
+ * default is 120 seconds.
+ *
+ * @param device [in]   The device instance.
+ * @param seconds [in]  The idle timeout, 1 to 86400 seconds (one day). There
+ *                      is no value for no timeout.
+ * @retval NABTO_DEVICE_EC_OK if the timeout is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if seconds is out of range, the
+ *         timeout is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_idle_timeout(NabtoDevice* device, uint32_t seconds);
+
+/**
+ * Set the MaxDatagramSize of the device for udp tunnel flows: the largest
+ * udp payload a client may send to the device on a flow. The device also
+ * reads at most this many bytes of a reply from a service, a larger reply is
+ * dropped, as a bound on its memory. The client is told the value when it
+ * creates a flow, so a new value applies to flows created afterwards. The
+ * default is 2048 bytes.
+ *
+ * A flow holds buffers of up to this many bytes for its service socket, its
+ * reassemblies and one reply waiting for send slots, so the memory of a flow
+ * grows with the value. A reply which needs more fragments than there are
+ * free send slots waits for slots, at most one for each flow. A further
+ * reply which would have to wait meanwhile is dropped.
+ *
+ * @param device [in]           The device instance.
+ * @param maxDatagramSize [in]  1 to 65507 bytes.
+ * @retval NABTO_DEVICE_EC_OK if the size is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if the size is out of range, the
+ *         size is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_max_datagram_size(NabtoDevice* device, size_t maxDatagramSize);
+
+/**
+ * Set the fragment threshold of the device for udp tunnel flows: the largest
+ * udp payload the device sends to a client on a flow in one packet.
+ *
+ * A udp payload of at most this many bytes is sent as one datagram, a larger
+ * one is split into fragments, which all have to arrive for the client to
+ * get the payload. No packet the device sends on a flow, fragment or not,
+ * carries more than this many bytes plus 1 of udp tunnel data, which is the
+ * udp payload and the udp tunnel header. So a lower value gives smaller
+ * packets on the network for every payload and a higher value fragments
+ * fewer payloads. The value is the same whatever the datagram port of the
+ * flow is. The default is 1024 bytes, which keeps the packets on the network
+ * well below the common mtu of 1500 bytes.
+ *
+ * The fragment threshold decides what gets through in one packet, the
+ * MaxDatagramSize decides what gets through at all, see
+ * nabto_device_set_udp_tunnel_max_datagram_size: a udp payload larger than
+ * the MaxDatagramSize of the device or of the client is dropped. A udp
+ * payload which would need more than 255 fragments is dropped too, so a
+ * small threshold also lowers the largest udp payload which gets through. A
+ * threshold above the default only works if the network path between the
+ * device and the client carries the larger packets, else they are lost.
+ *
+ * The value only concerns what the device sends, it is not negotiated with
+ * the client and the device receives packets up to its communication buffer
+ * whatever the value is. A new value applies to flows created afterwards.
+ *
+ * @param device [in]  The device instance.
+ * @param bytes [in]   1 to 1423 bytes. 1423 is the largest value with the
+ *                     communication buffers of 1500 bytes of the standard
+ *                     platforms. The largest value is read from the
+ *                     platform of the device when the function is called:
+ *                     A platform with smaller communication buffers has
+ *                     their size minus 77 as its largest value (947 with
+ *                     buffers of 1024 bytes). A platform with larger
+ *                     buffers still has 1423. If the default of 1024 is
+ *                     above the largest value of the platform, the device
+ *                     fragments to what its connections can carry.
+ * @retval NABTO_DEVICE_EC_OK if the threshold is set.
+ * @retval NABTO_DEVICE_EC_INVALID_ARGUMENT if bytes is out of range, the
+ *         threshold is not changed.
+ * @retval NABTO_DEVICE_EC_INVALID_STATE if the device has been stopped.
+ * @retval NABTO_DEVICE_EC_OUT_OF_MEMORY if no communication buffer could be
+ *         allocated to read its size, the threshold is not changed.
+ */
+NABTO_DEVICE_DECL_PREFIX NabtoDeviceError NABTO_DEVICE_API
+nabto_device_set_udp_tunnel_fragment_threshold(NabtoDevice* device, size_t bytes);
+
+
 #ifdef __cplusplus
 } // extern c #endif
 #endif

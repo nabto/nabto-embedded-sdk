@@ -32,6 +32,7 @@ void nc_client_connection_keep_alive_send_response(struct nc_client_connection* 
 void nc_client_connection_keep_alive_packet_sent(const np_error_code ec, void* data);
 
 static void nc_client_connection_release(struct np_ref* ref);
+static np_error_code nc_client_connection_datagram_sender(struct np_dtls_send_context* sendCtx, void* senderData);
 
 np_error_code nc_client_connection_init(struct np_platform* pl, struct nc_client_connection* conn,
                                         struct nc_client_connection_dispatch_context* dispatch,
@@ -49,6 +50,9 @@ np_error_code nc_client_connection_init(struct np_platform* pl, struct nc_client
     nn_llist_node_init(&conn->connectionsNode);
     conn->device = device;
     conn->parent = nc_connections_connection_from_client_connection(&device->connections, conn);
+    // An outstanding datagram send holds a reference through its completion
+    // event.
+    nc_datagram_connection_init(&conn->datagrams, pl, &nc_client_connection_datagram_sender, conn, &conn->ref);
     if (bufferSize < 16) {
         NABTO_LOG_ERROR(LOG, "Creating a new client connection but the provided buffer is too small");
         return NABTO_EC_FAILED;
@@ -154,6 +158,7 @@ void nc_client_connection_destroy_connection(struct nc_client_connection* conn)
     nc_keep_alive_deinit(&conn->keepAlive);
     nc_coap_server_remove_connection(&conn->device->coapServer, conn->parent);
     nc_stream_manager_remove_connection(conn->streamManager, conn->parent);
+    nc_datagram_connection_deinit(&conn->datagrams);
 
     // The DTLS connection resolves a queued keep alive send, and is freed
     // when its outstanding UDP send, if any, has completed.
@@ -243,8 +248,24 @@ void nc_client_connection_handle_data(uint8_t channelId, uint64_t sequence,
     } else if (applicationType == AT_KEEP_ALIVE) {
         //NABTO_LOG_TRACE(LOG, "Received KeepAlive packet");
         nc_client_connection_handle_keep_alive(conn, channelId, buffer, bufferSize);
+    } else if (applicationType == AT_EXPERIMENTAL) {
+        nc_client_connection_handle_experimental(conn, buffer, bufferSize);
     } else {
         NABTO_LOG_ERROR(LOG, "unknown application data type: %u", applicationType);
+    }
+}
+
+void nc_client_connection_handle_experimental(struct nc_client_connection* conn, const uint8_t* buffer, uint16_t bufferSize)
+{
+    if (bufferSize < 3) {
+        NABTO_LOG_TRACE(LOG, "Dropped an experimental record without an experimental type");
+        return;
+    }
+    uint16_t experimentalType = (uint16_t)((buffer[1] << 8) | buffer[2]);
+    if (experimentalType == ET_DATAGRAM) {
+        nc_datagram_handle_packet(&conn->datagrams, buffer + 3, (size_t)bufferSize - 3);
+    } else {
+        NABTO_LOG_TRACE(LOG, "Dropped an experimental record of unknown type %u", experimentalType);
     }
 }
 
@@ -333,6 +354,12 @@ void nc_client_connection_dtls_closed_cb(const np_error_code ec, void* data)
     (void)ec;
     struct nc_client_connection* cc =  (struct nc_client_connection*)data;
     nc_client_connection_destroy_connection(cc);
+}
+
+np_error_code nc_client_connection_datagram_sender(struct np_dtls_send_context* sendCtx, void* senderData)
+{
+    struct nc_client_connection* conn = (struct nc_client_connection*)senderData;
+    return nc_client_connection_async_send_data(conn, sendCtx);
 }
 
 np_error_code nc_client_connection_async_send_data(

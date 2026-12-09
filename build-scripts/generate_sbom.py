@@ -4,6 +4,7 @@
 # build-scripts/linux.sh target:
 #
 #   <install>/sbom/tcp_tunnel_device.cdx.json
+#   <install>/sbom/udp_tunnel_device.cdx.json
 #   <install>/sbom/thermostat_device.cdx.json
 #
 # The SBOMs describe what is inside the shipped files, not everything the build
@@ -48,6 +49,11 @@ EXECUTABLES = {
     "tcp_tunnel_device": {
         "source": "apps/tcp_tunnel_device",
         "description": "Nabto Edge TCP tunnel device",
+        "depends": {"nabto-common", "gopt", "cjson", "mbedtls"},
+    },
+    "udp_tunnel_device": {
+        "source": "apps/udp_tunnel_device",
+        "description": "Nabto Edge UDP tunnel device (experimental)",
         "depends": {"nabto-common", "gopt", "cjson", "mbedtls"},
     },
     "thermostat_device": {

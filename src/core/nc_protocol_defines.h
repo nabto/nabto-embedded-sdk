@@ -9,8 +9,17 @@ enum np_protocol_prefix {
 enum application_data_type {
     AT_KEEP_ALIVE   = 0x04,
     AT_STREAM       = 0x05,
+    AT_EXPERIMENTAL = 0x06,
     AT_COAP_START   = 0x40,
     AT_COAP_END     = 0x7F
+};
+
+/**
+ * The 16 bit big endian type which follows the application data type
+ * AT_EXPERIMENTAL. 0x0000 is reserved and never sent.
+ */
+enum experimental_type {
+    ET_DATAGRAM = 0x0001
 };
 
 enum keep_alive_content_type {

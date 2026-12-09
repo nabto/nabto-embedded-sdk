@@ -56,7 +56,8 @@ Debug variants (not included in 'all'):
   linux_x86_64_debug
 
 Each target installs into build/<target>/install, with CycloneDX SBOMs for
-tcp_tunnel_device and thermostat_device in build/<target>/install/sbom.
+tcp_tunnel_device, udp_tunnel_device and thermostat_device in
+build/<target>/install/sbom.
 EOF
     exit "${1:-1}"
 }
