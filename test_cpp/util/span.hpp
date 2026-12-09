@@ -1,9 +1,13 @@
 #pragma once
 
-#include "../../3rdparty/gsl-lite/gsl-lite.hpp"
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 
 namespace lib {
 
-using namespace gsl;
+using std::span;
 
 }

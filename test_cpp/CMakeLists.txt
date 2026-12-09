@@ -2,7 +2,7 @@ find_package(Boost CONFIG COMPONENTS asio unit_test_framework)
 find_package(nlohmann_json REQUIRED)
 find_package(NabtoCommon REQUIRED)
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 20)
 
 set(util_src
   util/io_service.cpp

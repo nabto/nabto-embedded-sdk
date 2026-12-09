@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <boost/test/unit_test.hpp>
 #include <boost/test/data/test_case.hpp>
 
@@ -97,7 +98,7 @@ class UdpEchoClientTest {
 
         auto sentData = lib::span<const uint8_t>(client->data_.data(), client->data_.size());
         auto receivedData = lib::span<const uint8_t>(buffer, recvLength);
-        BOOST_TEST(sentData == receivedData);
+        BOOST_TEST(std::equal(sentData.begin(), sentData.end(), receivedData.begin(), receivedData.end()));
         client->end();
     }
 
