@@ -1,4 +1,4 @@
-project(cJSON VERSION 1.7.15)
+project(cJSON VERSION 1.7.19)
   set(src
     cjson/cJSON.c
     )
