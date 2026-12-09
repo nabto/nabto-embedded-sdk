@@ -17,7 +17,7 @@
         "dependencies": [ "openssl" ]
       }
     },
-    "builtin-baseline": "66c0373dc7fca549e5803087b9487edfe3aca0a1",
+    "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
     "overrides": [
     {
         "name": "tinycbor",
