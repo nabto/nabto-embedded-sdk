@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <boost/test/unit_test.hpp>
 #include <boost/test/data/test_case.hpp>
 
@@ -88,7 +89,7 @@ class TcpEchoClientTest {
         BOOST_TEST(test->readLength_ == test->data_.size());
         auto sentData = lib::span<const uint8_t>(test->data_.data(), test->data_.size());
         auto receivedData = lib::span<const uint8_t>(test->recvBuffer_.data(), test->recvBuffer_.size());
-        BOOST_TEST(sentData == receivedData);
+        BOOST_TEST(std::equal(sentData.begin(), sentData.end(), receivedData.begin(), receivedData.end()));
         np_tcp_abort(&test->tcp_, test->socket_);
         test->end();
     }

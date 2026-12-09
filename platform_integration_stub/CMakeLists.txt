@@ -1,7 +1,7 @@
 find_package( Threads )
 find_package( Boost CONFIG REQUIRED COMPONENTS system asio)
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 20)
 set(src
   platform_integration_stub.cpp
   ../test_cpp/util/io_service.cpp
