@@ -29,5 +29,4 @@ Some tests and examples uses the following additional libraries:
   * json for modern c++: MIT https://github.com/nlohmann/json
   * cxxopts: MIT https://github.com/jarro2783/cxxopts
   * cjson: MIT https://github.com/DaveGamble/cJSON
-  * gsl-lite: MIT https://github.com/martinmoene/gsl-lite
   * Boost: Boost software license https://www.boost.org/

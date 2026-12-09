@@ -1,9 +1,9 @@
 #pragma once
 
-#include "../../3rdparty/gsl-lite/gsl-lite.hpp"
+#include <span>
 
 namespace lib {
 
-using namespace gsl;
+using std::span;
 
 }
