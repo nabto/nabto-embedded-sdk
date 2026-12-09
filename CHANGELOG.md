@@ -1,6 +1,6 @@
 # Changelog
 
-## [5.16.0-rc.1] 2026-12-09
+## [5.16.0] 2026-12-09
 
 ### Added
  * Experimental: Nabto Edge datagrams and UDP tunnels. A device can offer a
