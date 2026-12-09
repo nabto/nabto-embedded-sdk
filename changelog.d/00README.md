@@ -54,9 +54,10 @@ they have to do about it. An entry which only makes sense to us ("refactored
 
 ## Making a release
 
-Releases are made on a release branch (`5.15`, `5.16`, ...) and the assembled
-`CHANGELOG.md` lives on that branch. The entries are folded into it by hand — or
-by an AI agent given this section — as follows:
+Releases are made on a release branch (`releases/5.16`, `releases/5.17`, ...)
+and the assembled `CHANGELOG.md` lives on that branch; `master` receives the new
+block afterwards, see [RELEASING.md](../RELEASING.md). The entries are folded
+into it by hand — or by an AI agent given this section — as follows:
 
 1. Check out the release branch and verify that the changes being released, and
    their entry files, are on it.
@@ -72,7 +73,7 @@ by an AI agent given this section — as follows:
    version's `## [...]` heading, with a blank line on either side.
 6. `git rm` every entry file read in step 2, and only those.
 7. Commit the changelog and the removals together as `changelog for <version>`,
-   then tag and release as usual.
+   then tag and release as described in [../RELEASING.md](../RELEASING.md).
 
 A bugfix which is cherry-picked from `master` to a release branch brings its
 entry file along, so it is consumed twice: once on the release branch for the
