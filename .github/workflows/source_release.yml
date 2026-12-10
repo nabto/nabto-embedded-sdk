@@ -4,14 +4,29 @@ on:
     branches: [master, 'releases/**']
   pull_request:
   workflow_dispatch:
+  # The release workflow (release.yml) builds the source zip with this
+  # workflow, from a fixed commit and with the version it is releasing.
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build. Empty builds the commit of the event.
+        type: string
+        default: ''
+      version:
+        description: >
+          The version written to src/core/nc_version.c, without a leading v.
+          Empty derives it from git, see cmake-scripts/nabto_version.cmake.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 # Pull requests cancel the run for their previous commit. Pushes to master and
-# the release branches always run to completion.
+# the release branches always run to completion. A called workflow inherits
+# github.workflow and github.ref from its caller, see build_artifacts.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ref && format('-call-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -53,17 +68,31 @@ jobs:
     timeout-minutes: 20
     name: Build (source zip)
     runs-on: ubuntu-22.04
+    env:
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           path: nabto-embedded-sdk
           fetch-depth: 0
+      # The zip carries the generated version file, as it is not a git
+      # checkout. An empty NABTO_DEVICE_VERSION derives the version from git.
       - name: Generate src/core/nc_version.c
-        run: mkdir builddir && cd builddir && cmake ${{ github.workspace }}/nabto-embedded-sdk && make GENERATE_VERSION
+        run: mkdir builddir && cd builddir && cmake -DNABTO_DEVICE_VERSION="$NABTO_DEVICE_VERSION" ${{ github.workspace }}/nabto-embedded-sdk && make GENERATE_VERSION
 
       - name: Create zip
         run: mkdir -p ${{ github.workspace }}/artifacts && zip -r ${{ github.workspace }}/artifacts/nabto-embedded-sdk.zip nabto-embedded-sdk -x '*.git*' '*artifacts*'
+
+      - if: inputs.version != ''
+        name: Check version
+        run: |
+          expected="nc_version_str = \"$NABTO_DEVICE_VERSION\""
+          if ! unzip -p artifacts/nabto-embedded-sdk.zip nabto-embedded-sdk/src/core/nc_version.c | grep -qF -- "$expected"; then
+            echo "::error::src/core/nc_version.c in the zip does not contain the version $NABTO_DEVICE_VERSION"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
