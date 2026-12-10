@@ -147,18 +147,18 @@ jobs:
     steps:
       - name: Check the release app credentials
         env:
-          APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
           APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
         run: |
           if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
-            echo "::error::The release environment has no RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY secrets. An organization admin must create the release GitHub App, make it a bypass actor of the release branch and tag creation rulesets, and store its App ID and a private key in these secrets of the release environment. Nothing has been published."
+            echo "::error::The release environment has no RELEASE_APP_ID variable or no RELEASE_APP_PRIVATE_KEY secret. An organization admin must create the release GitHub App, make it a bypass actor of the release branch and tag creation rulesets, and store its App ID in that variable and a private key in that secret of the release environment. Nothing has been published."
             exit 1
           fi
 
       - id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
+          app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
@@ -325,7 +325,7 @@ jobs:
       - id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
+          app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
