@@ -117,8 +117,10 @@ the `src/modules` folder.
 ### Overriding the version number
 
 The version number is automatically generated from the git tag when building
-from a clean repository which has a specific tag, otherwise the version is made
-up from various information such as the latest git commit etc.
+from a clean repository whose current commit has a `v<version>` tag, otherwise
+the version is made up from various information such as the latest git commit
+etc. If the commit has several such tags, a final release is preferred over
+pre-releases, and among several the highest version is used.
 
 In some build environments it is necessary to provide version information
 manually, this can be done with the CMake variable `NABTO_DEVICE_VERSION` which
