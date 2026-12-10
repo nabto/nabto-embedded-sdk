@@ -182,19 +182,20 @@ Always. The workflow creates `releases/X.Y` and the `v*` tags with it.
  * Deployment branches and tags: selected branches, `master` and
    `releases/**`.
  * Allow administrators to bypass configured protection rules: off.
- * Environment secrets `RELEASE_APP_ID` (the App ID) and
-   `RELEASE_APP_PRIVATE_KEY` (the private key in PEM format).
+ * Environment variable `RELEASE_APP_ID`: the App ID.
+ * Environment secret `RELEASE_APP_PRIVATE_KEY`: the private key in PEM format.
 
 **Backport App.** Create a second GitHub App the same way, with the repository
-permissions Contents, Pull requests and Workflows: read and write, and store it
-in the repository secrets `BACKPORT_APP_ID` and `BACKPORT_APP_PRIVATE_KEY`.
-backport.yml does not run in the `release` environment, so it cannot use the
-release App. Do not add this App to the rulesets above: every workflow run in
-the repository can read repository secrets, so anyone with write access can
-act as this App, and it must not be able to create release branches or tags.
-Without these secrets backport.yml uses `GITHUB_TOKEN`: backport pull requests
-do not start CI until someone pushes to them, and backports which change
-`.github/workflows/` are left to a maintainer.
+permissions Contents, Pull requests and Workflows: read and write. Store its
+App ID in the repository variable `BACKPORT_APP_ID` and its private key in the
+repository secret `BACKPORT_APP_PRIVATE_KEY`. backport.yml does not run in the
+`release` environment, so it cannot use the release App. Do not add this App to
+the rulesets above: every workflow run in the repository can read repository
+secrets, so anyone with write access can act as this App, and it must not be
+able to create release branches or tags. Without the variable and the secret
+backport.yml uses `GITHUB_TOKEN`: backport pull requests do not start CI until
+someone pushes to them, and backports which change `.github/workflows/` are
+left to a maintainer.
 
 **Labels.** Create `backport-to-patched` and `no-backport`:
 
