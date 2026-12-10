@@ -133,15 +133,12 @@ delete the mirror's fix branches.
 3. For each branch printed by `backport.py branches`, make a fix branch off it
    in the mirror and cherry-pick the fix with `-x`, as in RELEASING.md. Name
    them so that it is clear what they are for, e.g. `security/<topic>-master`,
-   `security/<topic>-releases-5.16`, `security/<topic>-5.15`. On branches
-   without `changelog.d/` (`5.15`, `5.14`) the entry file is added as a new
-   file and folded into `CHANGELOG.md` when that branch is released, see
-   RELEASING.md.
+   `security/<topic>-releases-5.16`.
 4. Push every fix branch to the mirror and get CI green on each. Review happens
    in the mirror, as pull requests into the mirror's copies of the branches.
 5. Fill in the draft advisory: affected versions (all releases of the patched
    branches before the fix) and patched versions (the next patch release of
-   each, e.g. `5.16.1`, `5.15.2`, `5.14.2`). Add the reporter as a credited
+   each, e.g. `5.16.1`). Add the reporter as a credited
    collaborator if they want credit.
 6. Agree the disclosure date with the reporter. Arrange in advance for a
    second maintainer to be available that day: every pull request into
@@ -163,12 +160,10 @@ delete the mirror's fix branches.
    fix branches, and the backport workflow must not open a second set.
 3. Review and merge. The commits were reviewed in the mirror; the review here
    confirms that the branches are the ones that were tested.
-4. Release every patched branch as described in RELEASING.md. For a
-   `releases/X.Y` branch that is a dispatch of the `Release` workflow
-   (`.github/workflows/release.yml`) with the inputs `version` (e.g. `5.16.1`),
-   `ref` (e.g. `releases/5.16`) and `dry_run`; the workflow refuses the older
-   `5.15` and `5.14` branches, which are released by hand as RELEASING.md
-   describes. A dry run first, then the real run, e.g.
+4. Release every patched branch as described in RELEASING.md, by dispatching
+   the `Release` workflow (`.github/workflows/release.yml`) once per branch with
+   the inputs `version` (e.g. `5.16.1`), `ref` (e.g. `releases/5.16`) and
+   `dry_run`. A dry run first, then the real run, e.g.
 
    ```
    gh workflow run release.yml --repo nabto/nabto-embedded-sdk \
@@ -178,8 +173,7 @@ delete the mirror's fix branches.
 5. Publish the security advisory once the releases are out. Publishing makes
    the GHSA and the CVE public.
 6. Merge the pull requests which bring the new changelog blocks to `master`.
-   The Release workflow opens one per release; for a branch released by hand,
-   make it with `build-scripts/changelog.py import`, as in RELEASING.md.
+   The Release workflow opens one per release.
 
 ## Backporting public fixes
 
@@ -215,7 +209,3 @@ cannot be pushed at all, so the workflow comments with the manual commands
 instead. Configuring a GitHub App in the secrets `RELEASE_APP_ID` and
 `RELEASE_APP_PRIVATE_KEY`, with contents, pull requests and workflows write
 access, removes both restrictions.
-
-Branches without `changelog.d/` (`5.15`, `5.14`) receive the entry file as a new
-file; the backport pull request says so, and it is folded into `CHANGELOG.md`
-when that branch is released, see RELEASING.md.
