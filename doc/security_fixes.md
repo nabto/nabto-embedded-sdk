@@ -1,8 +1,10 @@
 # Security fixes
 
-How maintainers handle a vulnerability, from report to release. Reporters are
-pointed here from [SECURITY.md](../SECURITY.md); the general release procedure
-is in [RELEASING.md](../RELEASING.md) and the supported branches are in
+How maintainers handle a vulnerability, from report to release. How to report
+one, and what a reporter can expect, is in Nabto's
+[security policy](https://github.com/nabto/nabto-embedded-sdk/security/policy),
+which is the same for all Nabto repositories. The general release procedure is
+in [RELEASING.md](../RELEASING.md) and the supported branches are in
 [BRANCHES.md](../BRANCHES.md).
 
 The branches owed a security fix are printed by
