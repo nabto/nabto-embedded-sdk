@@ -48,6 +48,30 @@ class BranchesTest(unittest.TestCase):
                          ["releases/5.16", "5.15"])
         self.assertEqual(patched(TABLE, D(2027, 12, 10)), ["releases/5.16"])
 
+    def test_latest(self):
+        rows = backport.parse_branches_table(TABLE)
+        self.assertEqual(backport.latest_branch(rows, D(2026, 12, 10)),
+                         "releases/5.16")
+
+    def test_latest_is_the_highest_version_not_the_first_row(self):
+        text = ("| Branch | Patched until |\n|---|---|\n"
+                "| `releases/5.9` | 2028-06-01 |\n"
+                "| `releases/5.10` | \u2014 |\n"
+                "| `releases/6.0` | 2027-01-01 |\n")
+        rows = backport.parse_branches_table(text)
+        # 6.0 while it is patched, then 5.10, which is newer than 5.9.
+        self.assertEqual(backport.latest_branch(rows, D(2027, 1, 1)),
+                         "releases/6.0")
+        self.assertEqual(backport.latest_branch(rows, D(2027, 1, 2)),
+                         "releases/5.10")
+
+    def test_latest_without_patched_branch(self):
+        text = ("| Branch | Patched until |\n|---|---|\n"
+                "| `releases/5.16` | 2027-01-01 |\n")
+        rows = backport.parse_branches_table(text)
+        with self.assertRaisesRegex(backport.BackportError, "no branch"):
+            backport.latest_branch(rows, D(2028, 1, 1))
+
     def test_no_end_date_never_ends(self):
         self.assertEqual(patched(TABLE, D(2099, 1, 1)), ["releases/5.16"])
 
@@ -319,6 +343,14 @@ class TextTest(unittest.TestCase):
         self.assertEqual(backport.branch_name(7, "5.15"),
                          "backport-7-to-5.15")
 
+    def test_pr_body_names_the_label(self):
+        self.assertIn("`backport-to-patched` label",
+                      backport.pr_body(5, "releases/5.16", ["abc"], False,
+                                       False))
+        self.assertIn("`backport-to-latest` label",
+                      backport.pr_body(5, "releases/5.16", ["abc"], False,
+                                       False, backport.LATEST_LABEL))
+
     def test_pr_body(self):
         body = backport.pr_body(5, "5.14", ["abc"], True, True)
         self.assertIn("#5", body)
@@ -358,6 +390,11 @@ class SecurityCheckTest(unittest.TestCase):
 
     def check(self, files, labels):
         return backport.security_check(files, labels, self.tmp.name)
+
+    def test_latest_label_does_not_satisfy(self):
+        # A security fix is owed to every patched branch.
+        self.assertIsNotNone(self.check(["changelog.d/sec.md"],
+                                        ["backport-to-latest"]))
 
     def test_security_entry_without_label_fails(self):
         msg = self.check(["src/a.c", "changelog.d/sec.md"], [])
