@@ -151,6 +151,27 @@ def _meta(sha, cwd=None):
                "--format=%an%x00%ae%x00%ad%x00%B", sha, cwd=cwd)
 
 
+def _is_merge(sha, cwd=None):
+    return len(git("rev-list", "--parents", "-n", "1", sha,
+                   cwd=cwd).split()) > 2
+
+
+def _is_clean_merge(sha, cwd=None):
+    """Whether a merge commit is what git makes of its parents by itself."""
+    parents = git("rev-list", "--parents", "-n", "1", sha, cwd=cwd).split()[1:]
+    if len(parents) != 2:
+        return False
+    auto = subprocess.run(
+        ["git", "merge-tree", "--write-tree", parents[0], parents[1]],
+        cwd=cwd, text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE)
+    if auto.returncode != 0:
+        # 1: the merge had conflicts, which the commit resolved by hand.
+        return False
+    return auto.stdout.split()[0] == git("rev-parse", sha + "^{tree}",
+                                         cwd=cwd).strip()
+
+
 def classify(merge_parents, head_sha, pr_metas, chain_metas):
     """Decide how a pull request was merged.
 
@@ -183,24 +204,45 @@ def pr_commits(merge_sha, head_sha, count, cwd=None):
 
     merge commit: the commits of the pull request itself (merge^1..merge^2),
                   without merge commits, not the merge commit.
-    rebase:       the count rebased commits on master ending in merge_sha.
+    rebase:       the rebased commits on master ending in merge_sha.
     squash:       the squash commit merge_sha.
+
+    Merge commits inside the pull request, e.g. of master into its branch,
+    are not cherry-picked. A merge commit pull request with such a merge which
+    records a change of its own, like a conflict resolution, is refused:
+    leaving the merge out would silently drop that change. A rebase merge
+    drops those merges on master too, and a squash commit has their changes.
     """
     if count < 1:
         raise BackportError("a pull request has at least one commit")
     parents = git("rev-list", "--parents", "-n", "1", merge_sha,
                   cwd=cwd).split()[1:]
     if len(parents) == 1:
-        pr = git("rev-list", "--reverse", "-n", str(count), head_sha,
-                 cwd=cwd).split()
+        # GitHub's commit count includes the merge commits inside the pull
+        # request, which a rebase merge leaves out.
+        inner = git("rev-list", "--reverse", "%s..%s" % (parents[0], head_sha),
+                    cwd=cwd).split()
+        if any(_is_merge(s, cwd) for s in inner):
+            pr = [s for s in inner if not _is_merge(s, cwd)]
+        else:
+            pr = git("rev-list", "--reverse", "-n", str(count), head_sha,
+                     cwd=cwd).split()
         chain = git("rev-list", "--reverse", "--first-parent", "-n",
-                    str(count), merge_sha, cwd=cwd).split()
+                    str(len(pr)), merge_sha, cwd=cwd).split() if pr else []
         pr_metas = [_meta(s, cwd) for s in pr]
         chain_metas = [_meta(s, cwd) for s in chain]
     else:
         chain, pr_metas, chain_metas = [], [], []
     kind = classify(parents, head_sha, pr_metas, chain_metas)
     if kind == "merge":
+        for m in git("rev-list", "--merges",
+                     "%s..%s" % (parents[0], parents[1]), cwd=cwd).split():
+            if not _is_clean_merge(m, cwd):
+                raise BackportError(
+                    "the merge commit %s inside the pull request records "
+                    "changes of its own, e.g. a conflict resolution, which "
+                    "cherry-picking the other commits would leave out; "
+                    "backport this pull request by hand" % m)
         commits = git("rev-list", "--reverse", "--no-merges",
                       "%s..%s" % (parents[0], parents[1]), cwd=cwd).split()
         if not commits:

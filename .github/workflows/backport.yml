@@ -93,19 +93,40 @@ jobs:
           # Objects only, for commit metadata; nothing is checked out.
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/backport/head"
           # Assignments, not process substitution, so a failure stops the job.
-          out="$(bp commits --merge-sha "$MERGE_SHA" --head-sha "$HEAD_SHA" --count "$PR_COMMITS")"
+          if ! out="$(bp commits --merge-sha "$MERGE_SHA" --head-sha "$HEAD_SHA" --count "$PR_COMMITS" 2> "$RUNNER_TEMP/commits.err")"; then
+            cat "$RUNNER_TEMP/commits.err" >&2
+            mark="<!-- backport-manual:commits -->"
+            comments="$(gh pr view "$PR" --json comments --jq '.comments[].body')"
+            if ! grep -qF -- "$mark" <<< "$comments"; then
+              {
+                echo "$mark"
+                echo "The backport workflow cannot tell which commits to cherry-pick for this pull request:"
+                echo
+                echo '```'
+                cat "$RUNNER_TEMP/commits.err"
+                echo '```'
+                echo
+                echo "Backport it by hand to the patched branches in \`BRANCHES.md\`, see \`doc/security_fixes.md\`."
+              } > "$RUNNER_TEMP/comment.md"
+              gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+            fi
+            exit 1
+          fi
           mapfile -t commits <<< "$out"
           out="$(bp branches --file "$tools/BRANCHES.md")"
           mapfile -t branches <<< "$out"
           echo "Commits: ${commits[*]}"
           echo "Patched branches: ${branches[*]}"
 
+          # Read into a variable first: grep -q stops reading at the first
+          # match, and with pipefail a writer killed by that fails the pipe.
+          changed="$(git show --name-only --format= "${commits[@]}")"
           touches_workflows=false
-          if git show --name-only --format= "${commits[@]}" | grep -q '^\.github/workflows/'; then
+          if grep -q '^\.github/workflows/' <<< "$changed"; then
             touches_workflows=true
           fi
           touches_changelog=false
-          if git show --name-only --format= "${commits[@]}" | grep -q '^changelog\.d/'; then
+          if grep -q '^changelog\.d/' <<< "$changed"; then
             touches_changelog=true
           fi
           default_token=true
@@ -120,7 +141,9 @@ jobs:
             for f in "$@"; do args+=(--file "$f"); done
             local mark
             mark="<!-- backport-manual:$(bp branch-name "$PR" "$b") -->"
-            if gh pr view "$PR" --json comments --jq '.comments[].body' | grep -qF -- "$mark"; then
+            local comments
+            comments="$(gh pr view "$PR" --json comments --jq '.comments[].body')"
+            if grep -qF -- "$mark" <<< "$comments"; then
               echo "Already commented for $b"
             else
               bp manual-comment --pr "$PR" --branch "$b" --reason "$reason" "${args[@]}" "${commits[@]}" > "$RUNNER_TEMP/comment.md"

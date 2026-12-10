@@ -187,6 +187,71 @@ class CommitsTest(unittest.TestCase):
         self.assertEqual(kind, "merge")
         self.assertEqual(self.subjects(shas), ["fix", "entry", "fix2"])
 
+    def merge_master_into_pr(self, extra=None, conflict=False):
+        self.git("checkout", "-q", "pr")
+        if conflict:
+            self.commit("other.txt", "pr side")
+        if extra or conflict:
+            self.git("merge", "-q", "--no-ff", "--no-commit", "-s", "ours",
+                     "master")
+            if conflict:
+                self.commit_file("other.txt", "resolved")
+            if extra:
+                self.commit_file(extra, "validation")
+            self.git("commit", "-q", "-m", "Merge master")
+        else:
+            self.git("merge", "-q", "--no-ff", "-m", "Merge master", "master")
+        self.commit("fix2.c", "fix2")
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "master")
+
+    def commit_file(self, path, text):
+        with open(os.path.join(self.dir, path), "w") as fh:
+            fh.write(text + "\n")
+        self.git("add", path)
+
+    def test_merge_commit_with_change_in_inner_merge(self):
+        # A file added in the merge of master into the pull request is part
+        # of the fix, and no commit to cherry-pick has it.
+        self.merge_master_into_pr(extra="validate.c")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1",
+                 "pr")
+        with self.assertRaisesRegex(backport.BackportError, "by hand"):
+            self.commits(self.git("rev-parse", "HEAD"), count=4)
+
+    def test_merge_commit_with_conflict_resolved_in_inner_merge(self):
+        self.merge_master_into_pr(conflict=True)
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1",
+                 "pr")
+        with self.assertRaisesRegex(backport.BackportError, "by hand"):
+            self.commits(self.git("rev-parse", "HEAD"), count=5)
+
+    def test_squash_with_inner_merge(self):
+        # The squash commit has the change the inner merge recorded.
+        self.merge_master_into_pr(extra="validate.c")
+        self.git("merge", "-q", "--squash", "pr")
+        self.git("commit", "-q", "-m", "Fix it (#1)")
+        merge = self.git("rev-parse", "HEAD")
+        kind, shas = self.commits(merge, count=4)
+        self.assertEqual(kind, "squash")
+        self.assertEqual(shas, [merge])
+        self.assertIn("validate.c", self.git(
+            "show", "--name-only", "--format=", merge).split())
+
+    def test_rebase_with_inner_merge(self):
+        # A rebase merge leaves the inner merge out; the commits on master
+        # are the three others, although the pull request counts four.
+        self.merge_master_into_pr()
+        for sha in self.git("rev-list", "--reverse", "--no-merges",
+                            "master..pr").split():
+            env = dict(self.env, GIT_COMMITTER_NAME="GitHub",
+                       GIT_COMMITTER_DATE="2030-01-01T00:00:00")
+            self.git("cherry-pick", sha, env=env)
+        kind, shas = self.commits(self.git("rev-parse", "HEAD"), count=4)
+        self.assertEqual(kind, "rebase")
+        self.assertEqual(self.subjects(shas), ["fix", "entry", "fix2"])
+        self.assertEqual(shas[-1], self.git("rev-parse", "HEAD"))
+
     def test_rebase(self):
         # A GitHub rebase merge keeps author, author date and message, and
         # makes new commits with a new committer and date.
