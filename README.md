@@ -21,8 +21,8 @@ Or download a full source bundle (`nabto-embedded-sdk.zip`) from the [latest rel
 Released changes are described in [CHANGELOG.md](CHANGELOG.md).
 
 Changes which are not released yet are kept as one file per change in
-[changelog.d/](changelog.d/) and merged into `CHANGELOG.md` when a release is
-made. See [changelog.d/00README.md](changelog.d/00README.md) for how to write an
+[changelog.d/](changelog.d/) and merged into `CHANGELOG.md` when a final release
+is made. See [changelog.d/00README.md](changelog.d/00README.md) for how to write an
 entry and how a release assembles them.
 
 ## Branches
@@ -36,6 +36,10 @@ policy](https://www.nabto.com/docs/developer/systems/security-support.html).
 
 How a bugfix reaches the release branches which need it, and how a release is
 made, is described in [RELEASING.md](RELEASING.md).
+
+## Security
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## Building and Testing
 
