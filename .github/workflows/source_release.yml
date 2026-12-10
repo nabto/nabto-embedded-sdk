@@ -5,13 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
   # The release workflow (release.yml) builds the source zip with this
-  # workflow, from a fixed commit and with the version it is releasing.
+  # workflow, with the version it is releasing. Like build_artifacts.yml it
+  # builds the commit release.yml runs on, and takes no ref.
   workflow_call:
     inputs:
-      ref:
-        description: The commit to build. Empty builds the commit of the event.
-        type: string
-        default: ''
       version:
         description: >
           The version written to src/core/nc_version.c, without a leading v.
@@ -26,7 +23,7 @@ permissions:
 # the release branches always run to completion. A called workflow inherits
 # github.workflow and github.ref from its caller, see build_artifacts.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ref && format('-call-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.version && format('-call-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -73,7 +70,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           submodules: recursive
           path: nabto-embedded-sdk
           fetch-depth: 0

@@ -2,26 +2,36 @@
 #
 # Validate a release request for release.yml and resolve what to build.
 #
+# A release always releases the commit the workflow runs on, GITHUB_SHA, which
+# is the tip of the branch it was dispatched on (gh workflow run --ref). No
+# other commit is ever checked out and built, so the build recipe, the scripts
+# and the Actions cache all belong to that branch. A release runs on
+#   releases/X.Y  for any X.Y.Z or pre-release of it, if the branch exists, or
+#   master        for X.Y.0 or a pre-release of it, if releases/X.Y does not
+#                 exist yet; publishing creates it at the released commit.
+# A dry run may run on any branch, and builds that branch.
+#
 # Input, from the environment:
 #   INPUT_VERSION      the version to release, e.g. 5.16.1 or 5.17.0-rc.0, no v
-#   INPUT_REF          optional branch, tag or commit to release
 #   INPUT_DRY_RUN      true for a dry run
-#   GITHUB_EVENT_NAME  schedule makes a dry run of master with a made up version
+#   GITHUB_EVENT_NAME  schedule makes a dry run with a made up version
 #   GITHUB_REPOSITORY  owner/repo, for the GitHub API (gh needs GH_TOKEN in CI)
-#   GITHUB_REF         the ref the workflow runs from; a release must use master
+#   GITHUB_REF         the ref the workflow runs on, e.g. refs/heads/releases/5.16
+#   GITHUB_SHA         the commit the workflow runs on, the one released
 #   GITHUB_RUN_ID, GITHUB_RUN_NUMBER
 #
 # Output, to $GITHUB_OUTPUT if it is set, else to stdout:
 #   version, tag, sha, release-branch, create-branch, prerelease, latest, dry-run
 #
-# It runs in a clone of the repository with all branches fetched from origin.
-# The changelog is checked with build-scripts/changelog.py of the checkout this
-# script is in, run on a worktree of the commit being released, so a release
-# branch made before the script existed can be released too.
+# In CI it runs in a clone of GITHUB_SHA with all branches fetched from origin.
 #
-# Run it locally from the top of a clone after git fetch origin, e.g.
-#   GITHUB_REPOSITORY=nabto/nabto-embedded-sdk GITHUB_REF=refs/heads/master \
-#   INPUT_VERSION=5.16.1 .github/actions/release-validate/validate.sh
+# Run it locally from the top of a clone. GITHUB_REF defaults to the current
+# branch. GITHUB_SHA defaults to the tip of GITHUB_REF on origin if GITHUB_REF
+# is given, else to HEAD. When GITHUB_SHA is not HEAD, the changelog is checked
+# in a temporary worktree of it, with changelog.py of this clone. E.g.
+#   GITHUB_REPOSITORY=nabto/nabto-embedded-sdk \
+#   GITHUB_REF=refs/heads/releases/5.16 INPUT_VERSION=5.16.1 \
+#   .github/actions/release-validate/validate.sh
 
 set -euo pipefail
 
@@ -29,7 +39,6 @@ REMOTE=${REMOTE:-origin}
 REPO=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be owner/repo}
 EVENT=${GITHUB_EVENT_NAME:-workflow_dispatch}
 VERSION=${INPUT_VERSION:-}
-REF=${INPUT_REF:-}
 DRY_RUN=${INPUT_DRY_RUN:-false}
 
 TOP=$(git rev-parse --show-toplevel)
@@ -54,6 +63,16 @@ die() {
     exit 1
 }
 
+# A run on the wrong branch: an error for a release, a warning for a dry run,
+# which may build any branch.
+wrong_ref() {
+    if [ "$DRY_RUN" = true ]; then
+        echo "::warning::A release would stop here, the dry run goes on: $1"
+    else
+        die "$1"
+    fi
+}
+
 output() {
     echo "$1=$2"
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -63,7 +82,6 @@ output() {
 
 if [ "$EVENT" = schedule ]; then
     VERSION="0.0.0-dryrun.${GITHUB_RUN_NUMBER:-0}"
-    REF=master
     DRY_RUN=true
 fi
 case "$DRY_RUN" in
@@ -93,10 +111,6 @@ TAG="v$VERSION"
 RELEASE_BRANCH="releases/$MAJOR.$MINOR"
 echo "Version $VERSION, prerelease $PRERELEASE, release branch $RELEASE_BRANCH, dry run $DRY_RUN"
 
-if [ "$DRY_RUN" != true ] && [ "${GITHUB_REF:-}" != refs/heads/master ]; then
-    die "A release must run the workflow from master, not ${GITHUB_REF:-an unknown ref}. A dry run may use any branch."
-fi
-
 if [ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/$TAG")" ]; then
     fail "The tag $TAG already exists"
 fi
@@ -106,66 +120,59 @@ fi
 
 # --- The commit ---------------------------------------------------------------
 
+if [ -z "${GITHUB_REF:-}" ]; then
+    GITHUB_REF=$(git symbolic-ref -q HEAD) || die "HEAD is detached; set GITHUB_REF to the branch to validate, e.g. refs/heads/releases/$MAJOR.$MINOR"
+fi
+RUN_BRANCH=
+if [[ "$GITHUB_REF" == refs/heads/* ]]; then
+    RUN_BRANCH=${GITHUB_REF#refs/heads/}
+fi
+
 BRANCH_EXISTS=false
 if [ -n "$(git ls-remote --heads "$REMOTE" "refs/heads/$RELEASE_BRANCH")" ]; then
     BRANCH_EXISTS=true
     git fetch -q "$REMOTE" "+refs/heads/$RELEASE_BRANCH:refs/remotes/$REMOTE/$RELEASE_BRANCH"
 fi
-git fetch -q "$REMOTE" "+refs/heads/master:refs/remotes/$REMOTE/master"
 
+if [ -n "${GITHUB_SHA:-}" ]; then
+    SHA=$(git rev-parse -q --verify "$GITHUB_SHA^{commit}") || die "GITHUB_SHA $GITHUB_SHA is not a commit in this clone"
+elif [ -n "$RUN_BRANCH" ] && [ -n "$(git ls-remote --heads "$REMOTE" "$GITHUB_REF")" ]; then
+    git fetch -q "$REMOTE" "+$GITHUB_REF:refs/remotes/$REMOTE/$RUN_BRANCH"
+    SHA=$(git rev-parse --verify "refs/remotes/$REMOTE/$RUN_BRANCH^{commit}")
+else
+    SHA=$(git rev-parse --verify "HEAD^{commit}")
+fi
+echo "Releasing $SHA, the workflow runs on $GITHUB_REF"
+
+# Where a release of this version must run. The branch is protected, so its tip
+# is reviewed code, and the release builds only ever run that code.
+dispatch="gh workflow run release.yml --ref $RELEASE_BRANCH -f version=$VERSION"
 if [ "$BRANCH_EXISTS" = true ]; then
     BASE=$RELEASE_BRANCH
+    if [ "$RUN_BRANCH" != "$RELEASE_BRANCH" ]; then
+        wrong_ref "$VERSION must be released from $RELEASE_BRANCH, not $GITHUB_REF. Run: $dispatch"
+    fi
 elif [ "$PATCH" = 0 ]; then
     # The first release of a minor, or one of its pre-releases, is made from
     # master; publishing it creates the release branch.
     BASE=master
+    if [ "$RUN_BRANCH" != master ]; then
+        wrong_ref "$RELEASE_BRANCH does not exist yet, so $VERSION must be released from master, not $GITHUB_REF. Run: gh workflow run release.yml --ref master -f version=$VERSION"
+    fi
 else
-    die "$RELEASE_BRANCH does not exist, and only an X.Y.0 release (or its pre-release) can be made from master"
-fi
-if [ -z "$REF" ]; then
-    REF=$BASE
+    BASE=
+    wrong_ref "$RELEASE_BRANCH does not exist, and only $MAJOR.$MINOR.0 (or a pre-release of it) can be released from master, which creates the branch."
 fi
 
-if ! [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$REF" == *..* ]]; then
-    die "'$REF' is not a branch, tag or commit name"
+# The run is on the branch tip as it was when the workflow was dispatched. A
+# commit pushed since is not released, but the released commit must still be
+# on the branch; the Publish job checks this again just before it publishes.
+if [ -n "$BASE" ] && [ "$RUN_BRANCH" = "$BASE" ]; then
+    git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE"
+    if ! git merge-base --is-ancestor "$SHA" "refs/remotes/$REMOTE/$BASE"; then
+        fail "$SHA is not on $BASE in $REMOTE"
+    fi
 fi
-if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
-    git fetch -q "$REMOTE" "$REF" 2>/dev/null || true
-    SHA=$(git rev-parse -q --verify "$REF^{commit}") || die "Commit $REF does not exist"
-elif [ -n "$(git ls-remote --heads "$REMOTE" "refs/heads/$REF")" ]; then
-    git fetch -q "$REMOTE" "+refs/heads/$REF:refs/remotes/$REMOTE/$REF"
-    SHA=$(git rev-parse --verify "refs/remotes/$REMOTE/$REF^{commit}")
-elif [ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/$REF")" ]; then
-    git fetch -q "$REMOTE" "+refs/tags/$REF:refs/tags/$REF"
-    SHA=$(git rev-parse --verify "refs/tags/$REF^{commit}")
-else
-    die "'$REF' is not a branch or tag in $REMOTE, nor a full commit id"
-fi
-echo "Releasing $REF at $SHA"
-
-if ! git merge-base --is-ancestor "$SHA" "refs/remotes/$REMOTE/$BASE"; then
-    fail "$SHA ($REF) is not on $BASE; $VERSION must be released from $BASE"
-fi
-
-# The builds check out and run the code of $SHA. A run from master or a release
-# branch can write to that branch's Actions cache, which later release builds
-# restore, so there it only builds reviewed code: a commit on master or on a
-# release branch. This holds for a dry run too. To dry run other code, run the
-# workflow from that branch (gh workflow run --ref), which has its own cache.
-case "${GITHUB_REF:-}" in
-    refs/heads/master|refs/heads/releases/*)
-        reviewed=false
-        while read -r branch; do
-            if git merge-base --is-ancestor "$SHA" "$branch"; then
-                reviewed=true
-                break
-            fi
-        done < <(git for-each-ref --format='%(refname)' "refs/remotes/$REMOTE/master" "refs/remotes/$REMOTE/releases")
-        if [ "$reviewed" != true ]; then
-            die "$SHA ($REF) is on neither master nor a release branch. A workflow run from ${GITHUB_REF#refs/heads/} only builds reviewed commits; to dry run a branch, run the workflow from that branch with --ref."
-        fi
-        ;;
-esac
 
 # --- CI on the commit -----------------------------------------------------------
 
@@ -231,24 +238,31 @@ check_ci
 # folded into it. A pre-release takes its notes from the pending entries, so it
 # needs at least one: without this check the Publish job would only find out
 # after it was approved.
-if [ ! -f "$CHANGELOG_PY" ]; then
-    fail "$CHANGELOG_PY does not exist"
+#
+# In CI the checkout is the released commit. Locally GITHUB_SHA may be another
+# commit than HEAD; it is then checked in a temporary worktree.
+if [ "$(git rev-parse HEAD)" = "$SHA" ]; then
+    target=$TOP
+elif [ "${GITHUB_ACTIONS:-}" = true ]; then
+    die "The checkout is at $(git rev-parse HEAD), not at the released commit $SHA"
 else
     target=$(mktemp -d)
     trap 'git worktree remove --force "$target" >/dev/null 2>&1 || true; rm -rf "$target"' EXIT
     git worktree add -q --detach "$target" "$SHA"
-    if [ "$PRERELEASE" = true ]; then
-        if ! python3 "$CHANGELOG_PY" --repo "$target" notes --pending > /dev/null; then
-            fail "changelog.d on $SHA has no valid pending entries. The release notes of a pre-release are made from them, so there is nothing to pre-release."
-        fi
-    else
-        if ! python3 "$CHANGELOG_PY" --repo "$target" notes "$VERSION" > /dev/null; then
-            fail "CHANGELOG.md on $SHA has no block for $VERSION. Fold the changelog.d entries with 'build-scripts/changelog.py fold $VERSION' in a pull request to $BASE first."
-        fi
-        leftover=$(find "$target/changelog.d" -maxdepth 1 -type f ! -name 00README.md -printf '%f\n' 2>/dev/null | sort || true)
-        if [ -n "$leftover" ]; then
-            fail "changelog.d on $SHA still has entries which are not in the $VERSION block: $(echo "$leftover" | tr '\n' ' ')"
-        fi
+fi
+if [ ! -f "$CHANGELOG_PY" ]; then
+    fail "build-scripts/changelog.py is missing in $TOP. The release workflow makes the release notes with it, so the released branch needs it: bring build-scripts/changelog.py, changelog.d/ and the release workflow from master to ${BASE:-the branch} in a pull request first."
+elif [ "$PRERELEASE" = true ]; then
+    if ! python3 "$CHANGELOG_PY" --repo "$target" notes --pending > /dev/null; then
+        fail "changelog.d on $SHA has no valid pending entries. The release notes of a pre-release are made from them, so there is nothing to pre-release."
+    fi
+else
+    if ! python3 "$CHANGELOG_PY" --repo "$target" notes "$VERSION" > /dev/null; then
+        fail "CHANGELOG.md on $SHA has no block for $VERSION. Fold the changelog.d entries with 'build-scripts/changelog.py fold $VERSION' in a pull request to ${BASE:-$RELEASE_BRANCH} first."
+    fi
+    leftover=$(find "$target/changelog.d" -maxdepth 1 -type f ! -name 00README.md -printf '%f\n' 2>/dev/null | sort || true)
+    if [ -n "$leftover" ]; then
+        fail "changelog.d on $SHA still has entries which are not in the $VERSION block: $(echo "$leftover" | tr '\n' ' ')"
     fi
 fi
 

@@ -6,13 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
   # The release workflow (release.yml) builds the release assets with this
-  # workflow, from a fixed commit and with the version it is releasing.
+  # workflow, with the version it is releasing. It builds the commit release.yml
+  # runs on, which is the commit released; there is deliberately no input to
+  # build another one, so a run never executes code its branch does not hold.
   workflow_call:
     inputs:
-      ref:
-        description: The commit to build. Empty builds the commit of the event.
-        type: string
-        default: ''
       version:
         description: >
           The version compiled into the binaries, without a leading v. Empty
@@ -26,10 +24,11 @@ permissions:
 # Pull requests cancel the run for their previous commit. Pushes to master and
 # the release branches always run to completion. A called workflow inherits
 # github.workflow and github.ref from its caller, so when release.yml calls this
-# workflow the group gets the run id appended; otherwise this workflow and
+# workflow, which it always does with a version, the group gets the run id
+# appended; otherwise this workflow and
 # source_release.yml would share the caller's group and wait for each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ref && format('-call-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.version && format('-call-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -92,7 +91,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -208,7 +206,6 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        ref: ${{ inputs.ref }}
         submodules: recursive
         fetch-depth: 0
 
@@ -232,10 +229,10 @@ jobs:
     - name: Build
       run: ./build-scripts/linux.sh ${{ matrix.target }}
 
-    # linux.sh is the one of the released commit. An older one, as on a
-    # release branch cut before the release workflow existed, ignores
-    # NABTO_DEVICE_VERSION and would silently produce 0.0.0-branch... binaries,
-    # so the check is repeated here.
+    # linux.sh comes from the same commit as this workflow. An older one, as
+    # on a release branch which got the release workflows from master without
+    # linux.sh, ignores NABTO_DEVICE_VERSION and would silently produce
+    # 0.0.0-branch... binaries, so the check is repeated here.
     - name: Check the version
       if: inputs.version != ''
       run: |
