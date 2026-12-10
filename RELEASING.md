@@ -124,6 +124,10 @@ A real release always uses the workflow on `master`.
 
  * A version which is not `X.Y.Z` or `X.Y.Z-rc.N`, `-alpha.N`, `-beta.N`.
  * A real release from a workflow run on any branch but `master`.
+ * A commit which is on neither `master` nor a release branch, when the
+   workflow runs from `master`, in a dry run too. The builds run the commit's
+   code with access to the cache release builds use. To dry run a branch, run
+   the workflow from it with `--ref`.
  * A version whose tag exists, or a pre-release of a released version.
  * A patch release (`X.Y.Z`, Z > 0) when `releases/X.Y` does not exist.
  * A commit which is not on `releases/X.Y` (or on `master`, when that branch
