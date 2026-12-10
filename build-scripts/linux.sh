@@ -58,6 +58,13 @@ Debug variants (not included in 'all'):
 Each target installs into build/<target>/install, with CycloneDX SBOMs for
 tcp_tunnel_device, udp_tunnel_device and thermostat_device in
 build/<target>/install/sbom.
+
+The SDK version is derived from git (see cmake-scripts/nabto_version.cmake)
+unless NABTO_DEVICE_VERSION is set in the environment, e.g.
+  NABTO_DEVICE_VERSION=5.16.1 $0 linux_x86_64
+The release workflow builds this way, as the release tag does not exist yet when
+the release is built. The script then checks that the version reached the
+executables and the SBOMs.
 EOF
     exit "${1:-1}"
 }
@@ -147,7 +154,9 @@ build_slice() {
         export BOOTLIN_SYSTEM_PROCESSOR="$SYSPROC"
 
         cd "$SDK_DIR"
-        cmake --preset "$preset"
+        # An empty value derives the version from git, and also clears a value
+        # left in the cache by an earlier build with the override.
+        cmake --preset "$preset" -DNABTO_DEVICE_VERSION="${NABTO_DEVICE_VERSION:-}"
         cmake --build   "$build_dir"
         cmake --install "$build_dir"
 
@@ -156,11 +165,47 @@ build_slice() {
 
     file "$install_dir/bin/tcp_tunnel_device"
 
+    if [ -n "${NABTO_DEVICE_VERSION:-}" ]; then
+        check_version "$preset" "$install_dir"
+    fi
+
     # Only the x86_64 binaries run on the (x86_64) build host. The ARM targets
     # would need qemu, so they are built but not tested.
     if [ "$preset" = "linux_x86_64" ] || [ "$preset" = "linux_x86_64_debug" ]; then
         echo "==> Running tests for $preset"
         "$install_dir/bin/embedded_unit_test" -l test_suite --detect_memory_leaks=0
+    fi
+}
+
+# Check that the NABTO_DEVICE_VERSION override reached the released executables
+# and their SBOMs.
+check_version() {
+    local preset=$1
+    local install_dir=$2
+    local exe out
+    echo "==> Checking that $preset reports version $NABTO_DEVICE_VERSION"
+    for exe in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+        if ! grep -aqF -- "$NABTO_DEVICE_VERSION" "$install_dir/bin/$exe"; then
+            echo "$exe does not contain the version $NABTO_DEVICE_VERSION" >&2
+            exit 1
+        fi
+        python3 - "$install_dir/sbom/$exe.cdx.json" "$NABTO_DEVICE_VERSION" <<'PY'
+import json, sys
+sbom = json.load(open(sys.argv[1]))
+sdk = [c for c in sbom["components"] if c.get("bom-ref") == "nabto-embedded-sdk"]
+versions = [sbom["metadata"]["component"]["version"]] + [c["version"] for c in sdk]
+if not sdk or any(v != sys.argv[2] for v in versions):
+    sys.exit("%s: expected version %s, found %s" % (sys.argv[1], sys.argv[2], versions))
+PY
+    done
+    # Only the x86_64 executables run on the build host.
+    if [ "$preset" = "linux_x86_64" ] || [ "$preset" = "linux_x86_64_debug" ]; then
+        out=$("$install_dir/bin/tcp_tunnel_device" --version)
+        echo "$out"
+        if [ "$out" != "TCP Tunnel Device Version: $NABTO_DEVICE_VERSION" ]; then
+            echo "tcp_tunnel_device --version does not report $NABTO_DEVICE_VERSION" >&2
+            exit 1
+        fi
     fi
 }
 

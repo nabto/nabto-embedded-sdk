@@ -1,0 +1,104 @@
+name: Draft a release
+description: >
+  Download the release assets built earlier in the run, check that they are
+  exactly the expected set, and create a draft release with them. A draft
+  creates no tag and is not public; release.yml publishes it, or deletes it
+  after a dry run.
+
+inputs:
+  token:
+    description: Token which can create releases.
+    required: true
+  tag:
+    description: The tag of the release.
+    required: true
+  title:
+    description: The title of the release.
+    required: true
+  sha:
+    description: The commit the tag is created on when the release is published.
+    required: true
+  prerelease:
+    description: true for a pre-release.
+    required: true
+  notes-file:
+    description: File with the release notes.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download the assets
+      uses: actions/download-artifact@v8
+      with:
+        path: release-assets
+        merge-multiple: true
+
+    - name: Create the draft release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        TAG: ${{ inputs.tag }}
+        TITLE: ${{ inputs.title }}
+        SHA: ${{ inputs.sha }}
+        PRERELEASE: ${{ inputs.prerelease }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+
+        # The assets of v5.16.0: three executables for each platform, an SBOM
+        # for each linux executable, and the source zip.
+        {
+          for exe in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+            for target in linux_x86_64 linux_aarch64 linux_armv6_eabihf linux_armv7_eabihf; do
+              echo "${exe}_${target}"
+              echo "${exe}_${target}.cdx.json"
+            done
+            echo "${exe}_macos"
+            echo "${exe}_windows.zip"
+          done
+          echo nabto-embedded-sdk.zip
+        } | sort > "$RUNNER_TEMP/expected-assets.txt"
+
+        (cd release-assets && find . -type f | sed 's|^\./||' | sort) > "$RUNNER_TEMP/built-assets.txt"
+        if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/built-assets.txt"; then
+          echo "::error::The built assets differ from the expected ones, see the diff above (- missing, + unexpected)"
+          exit 1
+        fi
+
+        # A draft left by an earlier failed attempt is replaced.
+        existing=$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+          --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"")
+        while read -r id draft; do
+          [ -n "$id" ] || continue
+          if [ "$draft" != true ]; then
+            echo "::error::A published release for $TAG already exists"
+            exit 1
+          fi
+          echo "Deleting the draft release $id for $TAG left by an earlier run"
+          gh api -X DELETE "repos/$REPO/releases/$id"
+        done <<< "$existing"
+
+        prerelease_flag=()
+        if [ "$PRERELEASE" = true ]; then
+          prerelease_flag=(--prerelease)
+        fi
+        gh release create "$TAG" --repo "$REPO" --draft --target "$SHA" \
+          --title "$TITLE" --notes-file "$NOTES_FILE" "${prerelease_flag[@]}"
+        gh release upload "$TAG" --repo "$REPO" release-assets/*
+
+        gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' | sort > "$RUNNER_TEMP/uploaded-assets.txt"
+        if ! diff -u "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/uploaded-assets.txt"; then
+          echo "::error::The draft release has other assets than expected, see the diff above"
+          exit 1
+        fi
+
+        {
+          echo "### Draft release $TAG"
+          echo
+          echo "Target \`$SHA\`, pre-release: $PRERELEASE, $(wc -l < "$RUNNER_TEMP/uploaded-assets.txt") assets:"
+          echo
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "- `\(.name)` (\(.size) bytes)"'
+        } >> "$GITHUB_STEP_SUMMARY"

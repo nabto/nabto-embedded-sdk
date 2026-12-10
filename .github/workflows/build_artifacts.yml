@@ -5,14 +5,31 @@ on:
     branches: [master, 'releases/**']
   pull_request:
   workflow_dispatch:
+  # The release workflow (release.yml) builds the release assets with this
+  # workflow, from a fixed commit and with the version it is releasing.
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build. Empty builds the commit of the event.
+        type: string
+        default: ''
+      version:
+        description: >
+          The version compiled into the binaries, without a leading v. Empty
+          derives it from git, see cmake-scripts/nabto_version.cmake.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 # Pull requests cancel the run for their previous commit. Pushes to master and
-# the release branches always run to completion.
+# the release branches always run to completion. A called workflow inherits
+# github.workflow and github.ref from its caller, so when release.yml calls this
+# workflow the group gets the run id appended; otherwise this workflow and
+# source_release.yml would share the caller's group and wait for each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ref && format('-call-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -68,10 +85,14 @@ jobs:
     name: Build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
+      PRESET: ${{ matrix.workflow }}
 
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -90,8 +111,35 @@ jobs:
         with:
           name: ${{ matrix.workflow }}
 
+      # The same as cmake --workflow --preset, which cannot set cache
+      # variables. An empty NABTO_DEVICE_VERSION derives the version from git.
       - name: Build
-        run: cmake --workflow --preset ${{matrix.workflow}}
+        shell: bash
+        run: |
+          cmake --preset "$PRESET" -DNABTO_DEVICE_VERSION="$NABTO_DEVICE_VERSION"
+          cmake --build --preset "$PRESET"
+
+      # A release is built before its tag exists, so the version comes from
+      # the NABTO_DEVICE_VERSION override; make sure it reached the binaries.
+      - if: inputs.version != ''
+        name: Check version
+        shell: bash
+        run: |
+          bin="build/$PRESET/install/bin"
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=".exe"; fi
+          for b in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+            if ! grep -aqF -- "$NABTO_DEVICE_VERSION" "$bin/$b$ext"; then
+              echo "::error::$b$ext does not contain the version $NABTO_DEVICE_VERSION"
+              exit 1
+            fi
+          done
+          out=$("$bin/tcp_tunnel_device$ext" --version | tr -d '\r')
+          echo "$out"
+          if [ "$out" != "TCP Tunnel Device Version: $NABTO_DEVICE_VERSION" ]; then
+            echo "::error::tcp_tunnel_device --version does not report $NABTO_DEVICE_VERSION"
+            exit 1
+          fi
 
       - if: matrix.os != 'windows-2022'
         name: Prepare assets
@@ -152,10 +200,15 @@ jobs:
           - linux_armv6_eabihf
           - linux_armv7_eabihf
     runs-on: ubuntu-22.04
+    env:
+      # Read by linux.sh, which also checks that it reached the binaries and
+      # the SBOMs. Empty derives the version from git.
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
 
     steps:
     - uses: actions/checkout@v7
       with:
+        ref: ${{ inputs.ref }}
         submodules: recursive
         fetch-depth: 0
 
@@ -178,6 +231,20 @@ jobs:
     # tests, since those binaries run on the build host.
     - name: Build
       run: ./build-scripts/linux.sh ${{ matrix.target }}
+
+    # linux.sh is the one of the released commit. An older one, as on a
+    # release branch cut before the release workflow existed, ignores
+    # NABTO_DEVICE_VERSION and would silently produce 0.0.0-branch... binaries,
+    # so the check is repeated here.
+    - name: Check the version
+      if: inputs.version != ''
+      run: |
+        for exe in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+          if ! grep -aqF -- "$NABTO_DEVICE_VERSION" "build/${{ matrix.target }}/install/bin/$exe"; then
+            echo "::error::$exe of ${{ matrix.target }} does not contain the version $NABTO_DEVICE_VERSION. Does build-scripts/linux.sh of this commit honour NABTO_DEVICE_VERSION?"
+            exit 1
+          fi
+        done
 
     - name: Prepare assets
       run: |
