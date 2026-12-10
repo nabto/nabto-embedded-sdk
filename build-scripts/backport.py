@@ -4,9 +4,10 @@
 # RELEASING.md and doc/security_fixes.md. Used by .github/workflows/backport.yml
 # and .github/workflows/security_label_check.yml, and usable by hand:
 #
-#   backport.py branches [--file BRANCHES.md] [--today YYYY-MM-DD]
+#   backport.py branches [--latest] [--file BRANCHES.md] [--today YYYY-MM-DD]
 #       Print the branches which currently receive security patches according
-#       to the table in BRANCHES.md, one per line.
+#       to the table in BRANCHES.md, one per line. With --latest, only the one
+#       of the newest minor.
 #
 #   backport.py commits --merge-sha SHA --head-sha SHA --count N
 #       Print, oldest first, the commits on master which a merged pull request
@@ -38,6 +39,7 @@ import sys
 SDK_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BACKPORT_LABEL = "backport-to-patched"
+LATEST_LABEL = "backport-to-latest"
 NO_BACKPORT_LABEL = "no-backport"
 
 
@@ -102,6 +104,15 @@ def parse_branches_table(text):
 def patched_branches(rows, today):
     """The branches of rows which receive security patches on date today."""
     return [branch for branch, end in rows if end is None or today <= end]
+
+
+def latest_branch(rows, today):
+    """The patched branch of the newest minor on date today."""
+    patched = patched_branches(rows, today)
+    if not patched:
+        raise BackportError("BRANCHES.md: no branch is patched")
+    return max(patched, key=lambda b: tuple(
+        int(n) for n in b.split("/")[-1].split(".")))
 
 
 # ---------------------------------------------------------------------------
@@ -229,10 +240,11 @@ def branch_name(pr, branch):
     return "backport-%d-to-%s" % (pr, branch.replace("/", "-"))
 
 
-def pr_body(pr, branch, commits, old_changelog, default_token):
+def pr_body(pr, branch, commits, old_changelog, default_token,
+            label=BACKPORT_LABEL):
     lines = [
         "Backport of #%d to `%s`, made by the backport workflow because #%d "
-        "has the `%s` label." % (pr, branch, pr, BACKPORT_LABEL),
+        "has the `%s` label." % (pr, branch, pr, label),
         "",
         "Cherry-picked with `git cherry-pick -x`:",
         "",
@@ -344,6 +356,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("branches")
+    s.add_argument("--latest", action="store_true")
     s.add_argument("--file", default=os.path.join(SDK_DIR, "BRANCHES.md"))
     s.add_argument("--today", type=datetime.date.fromisoformat,
                    default=datetime.date.today())
@@ -362,6 +375,8 @@ def main(argv=None):
     s.add_argument("--branch", required=True)
     s.add_argument("--old-changelog", action="store_true")
     s.add_argument("--default-token", action="store_true")
+    s.add_argument("--label", default=BACKPORT_LABEL,
+                   choices=[BACKPORT_LABEL, LATEST_LABEL])
     s.add_argument("commits", nargs="+")
 
     s = sub.add_parser("manual-comment")
@@ -382,8 +397,11 @@ def main(argv=None):
         if a.cmd == "branches":
             with open(a.file, encoding="utf-8") as fh:
                 rows = parse_branches_table(fh.read())
-            for b in patched_branches(rows, a.today):
-                print(b)
+            if a.latest:
+                print(latest_branch(rows, a.today))
+            else:
+                for b in patched_branches(rows, a.today):
+                    print(b)
         elif a.cmd == "commits":
             kind, commits = pr_commits(a.merge_sha, a.head_sha, a.count)
             print("merged by %s: %s" % (kind, " ".join(commits)),
@@ -394,7 +412,8 @@ def main(argv=None):
             print(branch_name(a.pr, a.branch))
         elif a.cmd == "pr-body":
             sys.stdout.write(pr_body(a.pr, a.branch, a.commits,
-                                     a.old_changelog, a.default_token))
+                                     a.old_changelog, a.default_token,
+                                     a.label))
         elif a.cmd == "manual-comment":
             sys.stdout.write(manual_comment(a.pr, a.branch, a.commits,
                                             a.reason, a.file))
