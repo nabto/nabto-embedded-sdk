@@ -15,12 +15,19 @@ A fix is made on `master` first, with its `changelog.d/` entry in the same pull
 request; a fix which exists only on a release branch is lost the next time a
 minor is cut from `master`.
 
-To backport it, give the pull request the label `backport-to-patched`, before or
-after it is merged. Once it is merged, the Backport workflow cherry-picks its
-commits with `-x` to every branch BRANCHES.md lists as patched and opens one
-pull request per branch, titled `[<branch>] <original title>`. Where a
-cherry-pick does not apply, it comments on the original pull request with the
-commands to do that backport by hand:
+To backport it, give the pull request a label, before or after it is merged:
+
+ * `backport-to-patched`: to every branch BRANCHES.md lists as patched. This is
+   the label for security fixes.
+ * `backport-to-latest`: only to the newest minor among those branches, for a
+   fix which is wanted in the next patch release but is not owed to the older
+   branches.
+
+Once the pull request is merged, the Backport workflow cherry-picks its commits
+with `-x` to those branches and opens one pull request per branch, titled
+`[<branch>] <original title>`. With both labels it backports to every patched
+branch. Where a cherry-pick does not apply, it comments on the original pull
+request with the commands to do that backport by hand:
 
 ```
 git fetch origin
@@ -198,10 +205,12 @@ backport.yml uses `GITHUB_TOKEN`: backport pull requests do not start CI until
 someone pushes to them, and backports which change `.github/workflows/` are
 left to a maintainer.
 
-**Labels.** Create `backport-to-patched` and `no-backport`:
+**Labels.** Create `backport-to-patched`, `backport-to-latest` and
+`no-backport`:
 
 ```
 gh label create backport-to-patched --description "Backport to every patched release branch after merge"
+gh label create backport-to-latest --description "Backport to the newest release branch after merge"
 gh label create no-backport --description "Not to be backported"
 ```
 

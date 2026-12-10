@@ -193,6 +193,10 @@ has one of two labels:
    the bug only exists on `master`, or because the backports are done by hand
    (as for an embargoed fix).
 
+The label `backport-to-latest`, which backports only to the newest minor, does
+not satisfy the check: a security fix is owed to every patched branch. It is
+meant for other fixes, see [RELEASING.md](../RELEASING.md).
+
 Which commits are cherry-picked depends on how the pull request was merged:
 for a merge commit, the commits of the pull request without the merge commit;
 for a rebase merge, the rebased commits on `master`; for a squash merge, the
