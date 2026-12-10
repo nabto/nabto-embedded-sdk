@@ -41,16 +41,17 @@ Merge pull requests into `releases/**` with a merge commit.
 
 ## Making a release
 
-Every release is made by the Release workflow, run from `master`.
+Every release is made by the Release workflow. It releases the newest commit of
+the branch it is run on, so a release of 5.16 is run on `releases/5.16`:
 
 ```
-gh workflow run release.yml -f version=5.16.1
+gh workflow run release.yml --ref releases/5.16 -f version=5.16.1
 ```
 
-or in the GitHub UI under Actions, Release, Run workflow. The inputs are
-`version` (no leading `v`), `ref` (the branch, tag or full commit id to
-release; by default `releases/X.Y`, or `master` if that branch does not exist
-yet) and `dry_run`. The workflow checks the request, builds every release asset
+or in the GitHub UI under Actions, Release, Run workflow, with the branch chosen
+under "Use workflow from". The inputs are `version` (no leading `v`) and
+`dry_run`. The workflow, the build scripts and the build cache are those of the
+released branch; nothing else is checked out. The workflow checks the request, builds every release asset
 with the version compiled in, and then waits for a maintainer to approve the
 Publish job in the `release` environment (Review deployments on the run's
 page). Publishing creates the release branch if needed, the GitHub release, and
@@ -63,9 +64,14 @@ preparation: run the workflow with its version and approve it. Its release notes
 are the `changelog.d/` entries present on the released commit. Pre-releases get
 no block in `CHANGELOG.md`.
 
-The first pre-release of a minor is made from `master`, and publishing it
-creates `releases/X.Y` at the released commit. Later pre-releases of that minor
-are made from `releases/X.Y`, so changes for them are backported there.
+The first pre-release of a minor is run on `master`, and publishing it creates
+`releases/X.Y` at the released commit. Later pre-releases of that minor are run
+on `releases/X.Y`, so changes for them are backported there.
+
+```
+gh workflow run release.yml --ref master -f version=5.17.0-rc.0
+gh workflow run release.yml --ref releases/5.17 -f version=5.17.0-rc.1
+```
 
 ### Final release
 
@@ -87,9 +93,9 @@ day), removes the entry files and stages both. The pull request goes into
 exist yet, it goes into `master`.
 
 1. Merge the pull request and wait until CI on the resulting commit has passed.
-2. Run the workflow with the version. For a minor released from `master`, pass
-   the commit of the merged pull request with `-f ref=<full commit id>`, so
-   nothing merged after it is released.
+2. Run the workflow with the version on `releases/X.Y`, or on `master` for a
+   minor with no pre-release. It releases the newest commit of the branch at
+   that moment, so on `master` run it before anything else is merged.
 3. Approve the Publish job.
 4. Approve the Changelog pull request job. It opens a pull request which brings
    the new block to `CHANGELOG.md` on `master`, and for a minor removes the
@@ -110,27 +116,24 @@ it again. Checks which cannot pass, such as a missing changelog block, are
 warnings, and no approval is needed. A dry run also runs every Monday on
 `master` with the version `0.0.0-dryrun.<run number>`.
 
-A dry run may use the workflow from any branch, so a change to the release
-workflow is tested from its pull request branch before it is merged:
+A dry run may run on any branch and builds that branch, so a change to the
+release workflow or the build scripts is tested from its pull request branch
+before it is merged:
 
 ```
 gh workflow run release.yml --ref my-branch -f version=5.16.1 -f dry_run=true
 ```
 
-A real release always uses the workflow on `master`.
-
 ### What the workflow refuses
 
  * A version which is not `X.Y.Z` or `X.Y.Z-rc.N`, `-alpha.N`, `-beta.N`.
- * A real release from a workflow run on any branch but `master`.
- * A commit which is on neither `master` nor a release branch, when the
-   workflow runs from `master`, in a dry run too. The builds run the commit's
-   code with access to the cache release builds use. To dry run a branch, run
-   the workflow from it with `--ref`.
+ * A release run on the wrong branch: any branch but `releases/X.Y` when that
+   exists, and any branch but `master` for `X.Y.0` or its pre-releases when it
+   does not. The error names the command to run instead.
  * A version whose tag exists, or a pre-release of a released version.
  * A patch release (`X.Y.Z`, Z > 0) when `releases/X.Y` does not exist.
- * A commit which is not on `releases/X.Y` (or on `master`, when that branch
-   does not exist).
+ * A commit which is no longer on its branch when the release is published.
+ * A branch without `build-scripts/changelog.py`.
  * A commit whose CI has not run, has not finished, or did not pass, release
    workflow runs not counted. A release ships what CI tested.
  * For a final release, a commit without the version's block in `CHANGELOG.md`
@@ -148,12 +151,12 @@ run, as the release is out by then.
 
 ## Known limits
 
-`releases/5.16` still has the workflows and `build-scripts/linux.sh` of 5.16.0.
-Before the workflow releases it, it needs those of `master` in a pull request:
-its `linux.sh` ignores the version the workflow passes, so the Linux executables
-would carry a `0.0.0-branch...` version, and its `build_artifacts.yml` and
-`source_release.yml` run on the published release and fail trying to upload
-assets which are already there.
+`releases/5.16` was cut before the Release workflow existed, and the workflow
+runs on the branch it releases. Before 5.16.1 can be released, a pull request
+into `releases/5.16` has to bring `.github/`, `build-scripts/` and `changelog.d/`
+from `master`. Its old `build_artifacts.yml` and `source_release.yml` also still
+run on a published release and would fail trying to upload assets which are
+already there.
 
 The branches `5.15` and `5.14`, made before 5.16, cannot be released by the
 workflow. They receive no further releases, see BRANCHES.md.
@@ -177,7 +180,8 @@ Always. The workflow creates `releases/X.Y` and the `v*` tags with it.
 **Environment `release`.** Create it in the repository settings with:
 
  * Required reviewers: the maintainers who may approve a release.
- * Deployment branches and tags: selected branches, `master` only.
+ * Deployment branches and tags: selected branches, `master` and
+   `releases/**`.
  * Allow administrators to bypass configured protection rules: off.
  * Environment secrets `RELEASE_APP_ID` (the App ID) and
    `RELEASE_APP_PRIVATE_KEY` (the private key in PEM format).
