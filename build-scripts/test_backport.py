@@ -21,12 +21,11 @@ TABLE = """# Branches
 
 Some text.
 
-| Branch | Latest release | Patched until |
-|--------|----------------|---------------|
-| `releases/5.16` | `v5.16.0` | Twelve months after 5.17 is released |
-| `5.15` | `v5.15.1` | 2027-12-09 |
-| `5.14` | `v5.14.1` | 2027-05-12 |
-| `master` | — | Not a release branch |
+| Branch          | Patched until |
+|-----------------|---------------|
+| `releases/5.16` | \u2014             |
+| `5.15`          | 2027-12-09    |
+| `5.14`          | 2027-05-12    |
 
 The current minor release receives security patches.
 """
@@ -49,51 +48,64 @@ class BranchesTest(unittest.TestCase):
                          ["releases/5.16", "5.15"])
         self.assertEqual(patched(TABLE, D(2027, 12, 10)), ["releases/5.16"])
 
-    def test_after_next_minor_listed_is_an_error(self):
-        text = TABLE.replace(
-            "| `5.15` |",
-            "| `releases/5.17` | `v5.17.0` | Twelve months after 5.18 is "
-            "released |\n| `5.15` |")
-        with self.assertRaisesRegex(backport.BackportError, "5.17"):
-            patched(text, D(2026, 12, 10))
+    def test_no_end_date_never_ends(self):
+        self.assertEqual(patched(TABLE, D(2099, 1, 1)), ["releases/5.16"])
+
+    def test_table_without_padding(self):
+        text = ("| Branch | Patched until |\n|---|---|\n"
+                "| `releases/5.17` | \u2014 |\n"
+                "| `releases/5.16` | 2028-06-01 |\n")
+        self.assertEqual(patched(text, D(2028, 6, 1)),
+                         ["releases/5.17", "releases/5.16"])
+        self.assertEqual(patched(text, D(2028, 6, 2)), ["releases/5.17"])
 
     def test_real_file_parses(self):
         path = os.path.join(backport.SDK_DIR, "BRANCHES.md")
         with open(path, encoding="utf-8") as fh:
             rows = backport.parse_branches_table(fh.read())
-        self.assertIn("master", [b for b, _ in rows])
-        # Must not raise on the real file.
-        backport.patched_branches(rows, D.today())
+        # The newest release branch is listed and has no end date yet.
+        self.assertIn(None, [end for _, end in rows])
+        self.assertTrue(backport.patched_branches(rows, D.today()))
 
-    def test_unknown_text(self):
-        text = TABLE.replace("2027-12-09", "until further notice")
-        with self.assertRaisesRegex(backport.BackportError,
-                                    "cannot interpret"):
-            patched(text, D(2026, 12, 10))
+    def test_text_instead_of_date(self):
+        for cell in ("until further notice", "-", "",
+                     "Twelve months after 5.17 is released"):
+            text = TABLE.replace("2027-12-09", cell)
+            with self.assertRaisesRegex(backport.BackportError,
+                                        "YYYY-MM-DD"):
+                patched(text, D(2026, 12, 10))
 
     def test_invalid_date(self):
         text = TABLE.replace("2027-12-09", "2027-13-09")
-        with self.assertRaisesRegex(backport.BackportError, "invalid date"):
+        with self.assertRaisesRegex(backport.BackportError, "YYYY-MM-DD"):
             patched(text, D(2026, 12, 10))
 
     def test_no_table(self):
         with self.assertRaisesRegex(backport.BackportError, "no table"):
             backport.parse_branches_table("# Branches\n\nnothing\n")
 
-    def test_bad_branch_cell(self):
-        text = TABLE.replace("`5.14`", "5.14")
-        with self.assertRaisesRegex(backport.BackportError, "branch cell"):
+    def test_old_three_column_table(self):
+        text = ("| Branch | Latest release | Patched until |\n|--|--|--|\n"
+                "| `releases/5.16` | `v5.16.0` | 2028-01-01 |\n")
+        with self.assertRaisesRegex(backport.BackportError, "no table"):
             backport.parse_branches_table(text)
+
+    def test_empty_table(self):
+        text = "| Branch | Patched until |\n|---|---|\n\ntext\n"
+        with self.assertRaisesRegex(backport.BackportError, "no rows"):
+            backport.parse_branches_table(text)
+
+    def test_bad_branch_cell(self):
+        for cell in ("5.14", "`master`", "`feature`"):
+            text = TABLE.replace("`5.14`", cell)
+            with self.assertRaisesRegex(backport.BackportError,
+                                        "branch cell"):
+                backport.parse_branches_table(text)
 
     def test_wrong_cell_count(self):
-        text = TABLE.replace("| `5.14` | `v5.14.1` |", "| `5.14` |")
-        with self.assertRaisesRegex(backport.BackportError, "3 cells"):
+        text = TABLE.replace("| 2027-05-12    |", "| `v5.14.1` | 2027-05-12 |")
+        with self.assertRaisesRegex(backport.BackportError, "2 cells"):
             backport.parse_branches_table(text)
-
-    def test_master_with_date(self):
-        text = TABLE.replace("Not a release branch", "2030-01-01")
-        with self.assertRaisesRegex(backport.BackportError, "master"):
-            patched(text, D(2026, 12, 10))
 
 
 class ClassifyTest(unittest.TestCase):

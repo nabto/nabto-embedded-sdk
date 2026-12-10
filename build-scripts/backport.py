@@ -48,91 +48,60 @@ class BackportError(Exception):
 # ---------------------------------------------------------------------------
 # BRANCHES.md
 
-_HEADER_RE = re.compile(
-    r"^\|\s*Branch\s*\|\s*Latest release\s*\|\s*Patched until\s*\|\s*$",
-    re.IGNORECASE)
-_SEPARATOR_RE = re.compile(r"^\|(\s*:?-+:?\s*\|){3}\s*$")
-_BRANCH_RE = re.compile(r"^(master|releases/\d+\.\d+|\d+\.\d+)$")
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_AFTER_RE = re.compile(
-    r"^twelve months after (\d+\.\d+) is released$", re.IGNORECASE)
-_NOT_RELEASE_RE = re.compile(r"^not a release branch$", re.IGNORECASE)
+# The table has two columns. The first holds a branch name in backticks, the
+# second the last day the branch receives security fixes as YYYY-MM-DD, or
+# NO_END_DATE when no end date has been set. Anything else is an error: fix
+# the table then, this script does not guess.
+
+NO_END_DATE = "\u2014"  # an em dash
+
+_HEADER_RE = re.compile(r"^\|\s*Branch\s*\|\s*Patched until\s*\|$",
+                        re.IGNORECASE)
+_BRANCH_RE = re.compile(r"^`(releases/\d+\.\d+|\d+\.\d+)`$")
 
 
 def parse_branches_table(text):
-    """Return the rows of the BRANCHES.md table as (branch, patched_until)."""
-    lines = text.splitlines()
+    """Return the rows of the BRANCHES.md table as (branch, end date or None).
+    """
+    lines = [line.strip() for line in text.splitlines()]
     for i, line in enumerate(lines):
-        if _HEADER_RE.match(line.strip()):
+        if _HEADER_RE.match(line):
             break
     else:
         raise BackportError(
             "BRANCHES.md: no table with the header "
-            "'| Branch | Latest release | Patched until |'")
-    if i + 1 >= len(lines) or not _SEPARATOR_RE.match(lines[i + 1].strip()):
-        raise BackportError(
-            "BRANCHES.md: the table header is not followed by a separator row")
+            "'| Branch | Patched until |'")
     rows = []
     for line in lines[i + 2:]:
-        line = line.strip()
         if not line.startswith("|"):
             break
         cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) != 3:
+        if len(cells) != 2:
             raise BackportError(
-                "BRANCHES.md: expected 3 cells in table row: %s" % line)
-        branch_cell, _, until = cells
-        m = re.fullmatch(r"`([^`]+)`", branch_cell)
-        if not m or not _BRANCH_RE.match(m.group(1)):
+                "BRANCHES.md: expected 2 cells in table row: %s" % line)
+        m = _BRANCH_RE.match(cells[0])
+        if not m:
             raise BackportError(
                 "BRANCHES.md: branch cell is not a backticked branch name "
-                "(master, releases/X.Y or X.Y): %s" % branch_cell)
-        rows.append((m.group(1), until))
+                "(releases/X.Y or X.Y): %s" % cells[0])
+        end = None
+        if cells[1] != NO_END_DATE:
+            try:
+                end = datetime.datetime.strptime(cells[1], "%Y-%m-%d").date()
+            except ValueError:
+                raise BackportError(
+                    "BRANCHES.md: 'Patched until' of %s is '%s', expected a "
+                    "date as YYYY-MM-DD or %s for no end date" %
+                    (m.group(1), cells[1], NO_END_DATE))
+        rows.append((m.group(1), end))
     if not rows:
         raise BackportError("BRANCHES.md: the branch table has no rows")
     return rows
 
 
-def _branch_version(branch):
-    if branch == "master":
-        return None
-    return branch.split("/")[-1]
-
-
 def patched_branches(rows, today):
     """The branches of rows which receive security patches on date today."""
-    versions = {_branch_version(b) for b, _ in rows}
-    result = []
-    for branch, until in rows:
-        if _NOT_RELEASE_RE.match(until):
-            continue
-        if branch == "master":
-            raise BackportError(
-                "BRANCHES.md: master must be 'Not a release branch', "
-                "not '%s'" % until)
-        if _DATE_RE.match(until):
-            try:
-                end = datetime.date.fromisoformat(until)
-            except ValueError:
-                raise BackportError(
-                    "BRANCHES.md: invalid date '%s' for %s" % (until, branch))
-            if today <= end:
-                result.append(branch)
-            continue
-        m = _AFTER_RE.match(until)
-        if m:
-            if m.group(1) in versions:
-                raise BackportError(
-                    "BRANCHES.md: %s is patched until '%s', but %s is listed "
-                    "in the table, so it has been released; replace the text "
-                    "with the end date" % (branch, until, m.group(1)))
-            result.append(branch)
-            continue
-        raise BackportError(
-            "BRANCHES.md: cannot interpret 'Patched until' of %s: '%s'. "
-            "Expected YYYY-MM-DD, 'Twelve months after X.Y is released' or "
-            "'Not a release branch'" % (branch, until))
-    return result
+    return [branch for branch, end in rows if end is None or today <= end]
 
 
 # ---------------------------------------------------------------------------
