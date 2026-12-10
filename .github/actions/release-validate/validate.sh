@@ -147,6 +147,26 @@ if ! git merge-base --is-ancestor "$SHA" "refs/remotes/$REMOTE/$BASE"; then
     fail "$SHA ($REF) is not on $BASE; $VERSION must be released from $BASE"
 fi
 
+# The builds check out and run the code of $SHA. A run from master or a release
+# branch can write to that branch's Actions cache, which later release builds
+# restore, so there it only builds reviewed code: a commit on master or on a
+# release branch. This holds for a dry run too. To dry run other code, run the
+# workflow from that branch (gh workflow run --ref), which has its own cache.
+case "${GITHUB_REF:-}" in
+    refs/heads/master|refs/heads/releases/*)
+        reviewed=false
+        while read -r branch; do
+            if git merge-base --is-ancestor "$SHA" "$branch"; then
+                reviewed=true
+                break
+            fi
+        done < <(git for-each-ref --format='%(refname)' "refs/remotes/$REMOTE/master" "refs/remotes/$REMOTE/releases")
+        if [ "$reviewed" != true ]; then
+            die "$SHA ($REF) is on neither master nor a release branch. A workflow run from ${GITHUB_REF#refs/heads/} only builds reviewed commits; to dry run a branch, run the workflow from that branch with --ref."
+        fi
+        ;;
+esac
+
 # --- CI on the commit -----------------------------------------------------------
 
 # The test matrix is not run again; every workflow and check on the commit must
