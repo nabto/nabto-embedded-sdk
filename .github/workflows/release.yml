@@ -6,13 +6,24 @@ name: Release
 # tag is created last, so a failed build never leaves a tag or a half populated
 # release behind.
 #
+# It releases the commit it runs on, github.sha, and nothing else: no job
+# checks out and runs code of another ref, so the build recipe, the scripts and
+# the Actions cache all belong to the branch the workflow runs on. Dispatch it
+# on the branch to release:
+#   gh workflow run release.yml --ref releases/5.16 -f version=5.16.1
+#   gh workflow run release.yml --ref master -f version=5.17.0-rc.0
+# A release runs on releases/X.Y, or on master for X.Y.0 and its pre-releases
+# while releases/X.Y does not exist yet; publishing then creates the branch.
+# See .github/actions/release-validate/validate.sh.
+#
 # A dry run does everything except publishing: it creates a draft release with
-# all the assets and deletes it again. It runs every week on master with a made
-# up version, so the release path is known to work before a release is due.
+# all the assets and deletes it again. It may run on any branch, and builds that
+# branch. It runs every week on master with a made up version, so the release
+# path is known to work before a release is due.
 
 run-name: >-
   ${{ github.event_name == 'schedule' && 'Scheduled release dry run'
-  || format('Release {0}{1}', inputs.version, inputs.dry_run && ' (dry run)' || '') }}
+  || format('Release {0} from {1}{2}', inputs.version, github.ref_name, inputs.dry_run && ' (dry run)' || '') }}
 
 on:
   workflow_dispatch:
@@ -21,13 +32,6 @@ on:
         description: Version to release, without a leading v, e.g. 5.16.1 or 5.17.0-rc.0
         required: true
         type: string
-      ref:
-        description: >
-          Branch, tag or commit to release. Default: releases/<major>.<minor>,
-          or master for the first release of a minor
-        required: false
-        type: string
-        default: ''
       dry_run:
         description: Dry run, build and draft the release but do not publish it
         type: boolean
@@ -69,7 +73,6 @@ jobs:
         uses: ./.github/actions/release-validate
         with:
           version: ${{ inputs.version }}
-          ref: ${{ inputs.ref }}
           dry-run: ${{ inputs.dry_run || false }}
           token: ${{ github.token }}
 
@@ -88,6 +91,7 @@ jobs:
             echo
             echo "| | |"
             echo "|-|-|"
+            echo "| Runs on | \`$GITHUB_REF_NAME\` |"
             echo "| Commit | \`$SHA\` |"
             echo "| Release branch | \`$RELEASE_BRANCH\`$([ "$CREATE_BRANCH" = true ] && echo ' (created when published)') |"
             echo "| Pre-release | $PRERELEASE |"
@@ -96,7 +100,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The workflows which build the assets on every push to master and the
-  # release branches, here run on the validated commit with the version set.
+  # release branches, here run on this run's commit with the version set.
   build-artifacts:
     name: Build artifacts
     needs: validate
@@ -105,7 +109,6 @@ jobs:
       contents: read
       pull-requests: read
     with:
-      ref: ${{ needs.validate.outputs.sha }}
       version: ${{ needs.validate.outputs.version }}
 
   source:
@@ -116,7 +119,6 @@ jobs:
       contents: read
       pull-requests: read
     with:
-      ref: ${{ needs.validate.outputs.sha }}
       version: ${{ needs.validate.outputs.version }}
 
   # Waits for approval in the release environment, which holds the credentials
@@ -156,24 +158,17 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
+      # The released commit, which is the workflow's own.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-          path: target
-          persist-credentials: false
-
-      # changelog.py is the one of the workflow's own commit, run on the
-      # released commit.
       - name: Release notes
         run: |
           if [ "$PRERELEASE" = true ]; then
-            python3 build-scripts/changelog.py --repo target notes --pending > "$RUNNER_TEMP/notes.md"
+            python3 build-scripts/changelog.py notes --pending > "$RUNNER_TEMP/notes.md"
           else
-            python3 build-scripts/changelog.py --repo target notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+            python3 build-scripts/changelog.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
           fi
           cat "$RUNNER_TEMP/notes.md"
 
@@ -187,9 +182,11 @@ jobs:
           prerelease: ${{ needs.validate.outputs.prerelease }}
           notes-file: ${{ runner.temp }}/notes.md
 
-      # The first release of a minor, or its first pre-release, creates the
-      # release branch at the released commit. This is done last before publishing,
-      # so that a failure in the notes or the draft leaves no branch behind.
+      # The first release of a minor, or its first pre-release, run on master,
+      # creates the release branch at the released commit. This is done last
+      # before publishing, so that a failure in the notes or the draft leaves no
+      # branch behind. A run on the release branch released the branch tip as
+      # it was when the run was dispatched; it must still be on the branch.
       - name: Create the release branch
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -254,12 +251,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-          path: target
-          persist-credentials: false
-
       - name: Release notes
         run: |
           if [ "$PRERELEASE" = true ]; then
@@ -267,7 +258,7 @@ jobs:
           else
             args=(notes "$VERSION")
           fi
-          if ! python3 build-scripts/changelog.py --repo target "${args[@]}" > "$RUNNER_TEMP/notes.md"; then
+          if ! python3 build-scripts/changelog.py "${args[@]}" > "$RUNNER_TEMP/notes.md"; then
             echo "::warning::changelog.py ${args[*]} failed; a release would stop here"
             echo "Dry run of v$VERSION: changelog.py ${args[*]} failed." > "$RUNNER_TEMP/notes.md"
           fi
@@ -298,6 +289,10 @@ jobs:
   # changelog.d entries it consumed, to master in a pull request. The release
   # is published by now, so a failure here does not fail the run; the summary
   # says what to do by hand.
+  #
+  # The run is on the release branch, or on master for a minor released before
+  # its release branch existed. master is checked out into master/ only as data:
+  # changelog.py of this run's own commit edits it, and nothing in it is run.
   changelog-pr:
     name: Changelog pull request
     needs: [validate, publish]
@@ -312,6 +307,7 @@ jobs:
       REPO: ${{ github.repository }}
       VERSION: ${{ needs.validate.outputs.version }}
       RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
+      SHA: ${{ needs.validate.outputs.sha }}
     steps:
       - id: app-token
         uses: actions/create-github-app-token@v3
@@ -321,17 +317,25 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # The App's token, so the pull request runs CI.
+      # The released commit, for build-scripts/changelog.py.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # With all branches, as changelog.py import needs the history of both
+      # master and the released commit. The App's token, so the pull request
+      # runs CI.
       - uses: actions/checkout@v7
         with:
           ref: master
+          path: master
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
       - id: check
         name: Check master
         run: |
-          if python3 build-scripts/changelog.py notes "$VERSION" > /dev/null 2>&1; then
+          if python3 build-scripts/changelog.py --repo master notes "$VERSION" > /dev/null 2>&1; then
             echo "The $VERSION block is already on master."
             echo "The $VERSION block is already in CHANGELOG.md on master." >> "$GITHUB_STEP_SUMMARY"
             echo "needed=false" >> "$GITHUB_OUTPUT"
@@ -347,17 +351,17 @@ jobs:
         run: |
           branch="changelog-$VERSION-master"
           user_id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "$user_id+${APP_SLUG}[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          python3 build-scripts/changelog.py import "origin/$RELEASE_BRANCH" "$VERSION"
-          git add -A CHANGELOG.md changelog.d
-          git commit -m "Bring the $VERSION changelog to master" \
+          git -C master config user.name "${APP_SLUG}[bot]"
+          git -C master config user.email "$user_id+${APP_SLUG}[bot]@users.noreply.github.com"
+          git -C master switch -c "$branch"
+          python3 build-scripts/changelog.py --repo master import "$SHA" "$VERSION"
+          git -C master add -A CHANGELOG.md changelog.d
+          git -C master commit -m "Bring the $VERSION changelog to master" \
             -m "The $VERSION block of CHANGELOG.md on $RELEASE_BRANCH, made by the release workflow with build-scripts/changelog.py import."
-          git push origin "$branch"
+          git -C master push origin "$branch"
           url=$(gh pr create --repo "$REPO" --base master --head "$branch" \
             --title "Bring the $VERSION changelog to master" \
-            --body "Brings the \`$VERSION\` block of \`CHANGELOG.md\` from \`$RELEASE_BRANCH\` to master, so master lists every released version. Made by \`build-scripts/changelog.py import origin/$RELEASE_BRANCH $VERSION\` in the release workflow.")
+            --body "Brings the \`$VERSION\` block of \`CHANGELOG.md\` from \`$RELEASE_BRANCH\` to master, so master lists every released version. Made by \`build-scripts/changelog.py import $SHA $VERSION\` in the release workflow.")
           echo "Opened $url"
           echo "Opened $url to bring the $VERSION changelog to master." >> "$GITHUB_STEP_SUMMARY"
 

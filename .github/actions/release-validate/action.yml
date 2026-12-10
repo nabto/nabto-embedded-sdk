@@ -1,14 +1,11 @@
 name: Validate a release
 description: >
-  Check that a version can be released and resolve the commit to release, see
-  validate.sh. Run it after a checkout with fetch-depth 0.
+  Check that a version can be released from the commit the workflow runs on,
+  see validate.sh. Run it after a checkout of that commit with fetch-depth 0.
 
 inputs:
   version:
     description: The version to release, e.g. 5.16.1 or 5.17.0-rc.0, without a leading v.
-    required: false
-  ref:
-    description: The branch, tag or commit to release. Empty picks the release branch, or master.
     required: false
   dry-run:
     description: true for a dry run, in which checks which cannot hold are warnings.
@@ -26,7 +23,7 @@ outputs:
     description: The tag of the release; dryrun-<run id> in a dry run.
     value: ${{ steps.validate.outputs.tag }}
   sha:
-    description: The commit to build and release.
+    description: The commit to build and release, github.sha.
     value: ${{ steps.validate.outputs.sha }}
   release-branch:
     description: releases/<major>.<minor>
@@ -51,7 +48,6 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
-        INPUT_REF: ${{ inputs.ref }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         GH_TOKEN: ${{ inputs.token }}
       run: ${{ github.action_path }}/validate.sh
