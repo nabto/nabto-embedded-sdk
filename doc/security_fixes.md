@@ -14,8 +14,8 @@ python3 build-scripts/backport.py branches
 ```
 
 which reads the table in `BRANCHES.md` and leaves out branches past their end
-date. It fails if the table has a form it does not understand; fix the table
-then, not the script's guess.
+date. An end date is written as `YYYY-MM-DD`, and — stands for no end date
+yet; the script fails on anything else.
 
 ## Triage
 
