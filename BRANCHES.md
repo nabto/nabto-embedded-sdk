@@ -1,5 +1,10 @@
 # Branches
 
+The current version of this file is the one on `master`:
+[BRANCHES.md](https://github.com/nabto/nabto-embedded-sdk/blob/master/BRANCHES.md).
+A copy on a release branch or in a source bundle shows the branches as they
+were when that branch was made.
+
 Integrate against a release branch, not `master`. Support periods follow the
 [Nabto security and support
 policy](https://www.nabto.com/docs/developer/systems/security-support.html).
