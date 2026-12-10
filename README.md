@@ -39,7 +39,10 @@ made, is described in [RELEASING.md](RELEASING.md).
 
 ## Security
 
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Report vulnerabilities privately as described in Nabto's
+[security policy](https://github.com/nabto/nabto-embedded-sdk/security/policy).
+Security fixes are made for the branches [BRANCHES.md](BRANCHES.md) lists as
+patched.
 
 ## Building and Testing
 
