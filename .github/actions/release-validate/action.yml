@@ -1,0 +1,53 @@
+name: Validate a release
+description: >
+  Check that a version can be released from the commit the workflow runs on,
+  see validate.sh. Run it after a checkout of that commit with fetch-depth 0.
+
+inputs:
+  version:
+    description: The version to release, e.g. 5.16.1 or 5.17.0-rc.0, without a leading v.
+    required: false
+  dry-run:
+    description: true for a dry run, in which checks which cannot hold are warnings.
+    required: false
+    default: 'false'
+  token:
+    description: Token for the GitHub API.
+    required: true
+
+outputs:
+  version:
+    description: The version.
+    value: ${{ steps.validate.outputs.version }}
+  tag:
+    description: The tag of the release; dryrun-<run id> in a dry run.
+    value: ${{ steps.validate.outputs.tag }}
+  sha:
+    description: The commit to build and release, github.sha.
+    value: ${{ steps.validate.outputs.sha }}
+  release-branch:
+    description: releases/<major>.<minor>
+    value: ${{ steps.validate.outputs.release-branch }}
+  create-branch:
+    description: true if the release branch does not exist yet.
+    value: ${{ steps.validate.outputs.create-branch }}
+  prerelease:
+    description: true for a pre-release.
+    value: ${{ steps.validate.outputs.prerelease }}
+  latest:
+    description: true if the release becomes the latest release.
+    value: ${{ steps.validate.outputs.latest }}
+  dry-run:
+    description: true for a dry run, including the scheduled one.
+    value: ${{ steps.validate.outputs.dry-run }}
+
+runs:
+  using: composite
+  steps:
+    - id: validate
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: ${{ github.action_path }}/validate.sh

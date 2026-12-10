@@ -1,7 +1,37 @@
 # Calculate the version from the current git repository.
 
 # This script is copied from/maintained at https://github.com/nabto/nabto-embedded-sdk
-# Script version 2020-12-08
+# Script version 2026-12-10
+
+# Pick the release tag from the tags pointing at HEAD, given one per line in
+# tags, and put it into out_var, or "" if there is none. Only tags of the form
+# v<digit>... count. A final release (v5.3.0) is preferred over pre-releases
+# (v5.3.0-alpha.0) on the same commit, and among several the highest version
+# wins, so the result does not depend on the order git lists the tags in.
+function(nabto_version_pick_tag out_var tags)
+  string(REPLACE "\n" ";" tags "${tags}")
+  set(finals "")
+  set(prereleases "")
+  foreach(tag IN LISTS tags)
+    string(STRIP "${tag}" tag)
+    if (tag MATCHES "^v[0-9][0-9.]*$")
+      list(APPEND finals "${tag}")
+    elseif (tag MATCHES "^v[0-9]")
+      list(APPEND prereleases "${tag}")
+    endif()
+  endforeach()
+  if (finals)
+    set(candidates ${finals})
+  else()
+    set(candidates ${prereleases})
+  endif()
+  set(picked "")
+  if (candidates)
+    list(SORT candidates COMPARE NATURAL ORDER DESCENDING)
+    list(GET candidates 0 picked)
+  endif()
+  set(${out_var} "${picked}" PARENT_SCOPE)
+endfunction()
 
 function(nabto_version version_var error_var)
 
@@ -28,8 +58,9 @@ function(nabto_version version_var error_var)
     RESULT_VARIABLE GIT_DIRTY)
   execute_process(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMAND git describe --exact-match --tags
-    OUTPUT_VARIABLE GIT_TAG ERROR_QUIET)
+    COMMAND git tag --points-at HEAD
+    OUTPUT_VARIABLE GIT_TAGS ERROR_QUIET)
+  nabto_version_pick_tag(GIT_TAG "${GIT_TAGS}")
   execute_process(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMAND git rev-parse --abbrev-ref HEAD

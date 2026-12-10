@@ -2,23 +2,73 @@ name: Build Release Artifacts
 
 on:
   push:
-  release:
-    types: [published]
+    branches: [master, 'releases/**']
+  pull_request:
+  workflow_dispatch:
+  # The release workflow (release.yml) builds the release assets with this
+  # workflow, with the version it is releasing. It builds the commit release.yml
+  # runs on, which is the commit released; there is deliberately no input to
+  # build another one, so a run never executes code its branch does not hold.
+  workflow_call:
+    inputs:
+      version:
+        description: >
+          The version compiled into the binaries, without a leading v. Empty
+          derives it from git, see cmake-scripts/nabto_version.cmake.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# A new push to a branch cancels the runs for the previous commit. Runs on
-# master and for releases always complete.
+# Pull requests cancel the run for their previous commit. Pushes to master and
+# the release branches always run to completion. A called workflow inherits
+# github.workflow and github.ref from its caller, so when release.yml calls this
+# workflow, which it always does with a version, the group gets the run id
+# appended; otherwise this workflow and
+# source_release.yml would share the caller's group and wait for each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.event_name != 'release' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.version && format('-call-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The builds below produce the release assets. They run on every push to
+  # master and the release branches, so the release path is always exercised,
+  # but on a pull request only when it changes how the release is built.
+  changes:
+    name: Release build needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      release-build: ${{ steps.filter.outputs.release-build }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "release-build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          pattern='^(build-scripts/(linux\.sh|mac\.sh|generate_sbom\.py|toolchains/|vcpkg/)|\.github/workflows/(build_artifacts|source_release|release)\.yml|\.github/actions/|CMakePresets\.json|vcpkg(-configuration)?\.json|3rdparty/vcpkg$|(.*/)?CMakeLists\.txt$|.*\.cmake$|cmake/|cmake-scripts/)'
+          if grep -qE "$pattern" <<< "$files"; then
+            echo "release-build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The pull request does not change the release build, skipping it."
+            echo "release-build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # These builds are also done by build_and_test.yml, so here they only run
   # where the artifacts are needed.
   build:
-    if: github.event_name == 'release' || github.ref == 'refs/heads/master'
+    needs: changes
+    if: needs.changes.outputs.release-build == 'true'
     strategy:
       matrix:
         os: [windows-2022, macos-15]
@@ -34,6 +84,9 @@ jobs:
     name: Build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
+      PRESET: ${{ matrix.workflow }}
 
     steps:
       - uses: actions/checkout@v7
@@ -56,8 +109,35 @@ jobs:
         with:
           name: ${{ matrix.workflow }}
 
+      # The same as cmake --workflow --preset, which cannot set cache
+      # variables. An empty NABTO_DEVICE_VERSION derives the version from git.
       - name: Build
-        run: cmake --workflow --preset ${{matrix.workflow}}
+        shell: bash
+        run: |
+          cmake --preset "$PRESET" -DNABTO_DEVICE_VERSION="$NABTO_DEVICE_VERSION"
+          cmake --build --preset "$PRESET"
+
+      # A release is built before its tag exists, so the version comes from
+      # the NABTO_DEVICE_VERSION override; make sure it reached the binaries.
+      - if: inputs.version != ''
+        name: Check version
+        shell: bash
+        run: |
+          bin="build/$PRESET/install/bin"
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=".exe"; fi
+          for b in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+            if ! grep -aqF -- "$NABTO_DEVICE_VERSION" "$bin/$b$ext"; then
+              echo "::error::$b$ext does not contain the version $NABTO_DEVICE_VERSION"
+              exit 1
+            fi
+          done
+          out=$("$bin/tcp_tunnel_device$ext" --version | tr -d '\r')
+          echo "$out"
+          if [ "$out" != "TCP Tunnel Device Version: $NABTO_DEVICE_VERSION" ]; then
+            echo "::error::tcp_tunnel_device --version does not report $NABTO_DEVICE_VERSION"
+            exit 1
+          fi
 
       - if: matrix.os != 'windows-2022'
         name: Prepare assets
@@ -104,6 +184,8 @@ jobs:
   # The release assets are named after the target, so there is no separate
   # friendly_name here as there is for the mac/windows jobs above.
   build-linux:
+    needs: changes
+    if: needs.changes.outputs.release-build == 'true'
     # Cross building the vcpkg dependencies (boost in particular) for four
     # architectures needs more than the 20 minutes the other jobs use, at least
     # until the vcpkg binary cache is warm.
@@ -116,6 +198,10 @@ jobs:
           - linux_armv6_eabihf
           - linux_armv7_eabihf
     runs-on: ubuntu-22.04
+    env:
+      # Read by linux.sh, which also checks that it reached the binaries and
+      # the SBOMs. Empty derives the version from git.
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
 
     steps:
     - uses: actions/checkout@v7
@@ -143,6 +229,20 @@ jobs:
     - name: Build
       run: ./build-scripts/linux.sh ${{ matrix.target }}
 
+    # linux.sh comes from the same commit as this workflow. An older one, as
+    # on a release branch which got the release workflows from master without
+    # linux.sh, ignores NABTO_DEVICE_VERSION and would silently produce
+    # 0.0.0-branch... binaries, so the check is repeated here.
+    - name: Check the version
+      if: inputs.version != ''
+      run: |
+        for exe in tcp_tunnel_device udp_tunnel_device thermostat_device; do
+          if ! grep -aqF -- "$NABTO_DEVICE_VERSION" "build/${{ matrix.target }}/install/bin/$exe"; then
+            echo "::error::$exe of ${{ matrix.target }} does not contain the version $NABTO_DEVICE_VERSION. Does build-scripts/linux.sh of this commit honour NABTO_DEVICE_VERSION?"
+            exit 1
+          fi
+        done
+
     - name: Prepare assets
       run: |
         mkdir -p ${{ github.workspace }}/artifacts/bin
@@ -167,50 +267,3 @@ jobs:
           ${{ github.workspace }}/artifacts/bin/thermostat_device_${{ matrix.target }}.cdx.json
         if-no-files-found: error
         overwrite: true
-
-
-  upload-artifacts:
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        friendly_name: [linux_x86_64, linux_armv6_eabihf, linux_armv7_eabihf, linux_aarch64, windows, macos]
-        binary: [tcp_tunnel_device, udp_tunnel_device, thermostat_device]
-        include:
-          - file_suffix: .zip
-            friendly_name: windows
-
-    name: Release Assets
-    needs: [ build, build-linux ]
-    runs-on: ubuntu-22.04
-    permissions:
-      # give access to upload an artifacts to gh releases
-      contents: write
-
-    if: github.event_name == 'release'
-    steps:
-      - name: download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: ./
-      - name: list files
-        run: ls -R
-      - name: Upload Source Asset
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./${{matrix.friendly_name}}/${{matrix.binary}}_${{matrix.friendly_name}}${{matrix.file_suffix}}
-          asset_name: ${{matrix.binary}}_${{matrix.friendly_name}}${{matrix.file_suffix}}
-          asset_content_type: application/octet-stream
-      # Only the linux builds generate SBOMs, see build-scripts/linux.sh.
-      - name: Upload SBOM Asset
-        if: startsWith(matrix.friendly_name, 'linux_')
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./${{matrix.friendly_name}}/${{matrix.binary}}_${{matrix.friendly_name}}.cdx.json
-          asset_name: ${{matrix.binary}}_${{matrix.friendly_name}}.cdx.json
-          asset_content_type: application/vnd.cyclonedx+json
