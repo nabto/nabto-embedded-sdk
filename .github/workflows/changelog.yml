@@ -1,0 +1,30 @@
+name: Changelog
+
+on:
+  push:
+    branches: [master, 'releases/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    timeout-minutes: 10
+    name: Check changelog
+    runs-on: ubuntu-24.04
+    steps:
+      # The full history lets the tests replay the 5.16.0 release; they are
+      # skipped when its commits are missing.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check changelog.d entries and CHANGELOG.md
+        run: python3 build-scripts/changelog.py check
+      - name: Test changelog.py
+        run: python3 build-scripts/test_changelog.py -v
