@@ -61,9 +61,9 @@ mirror exists), which runs the same workflows.
    (no README, licence or .gitignore). It is a plain repository, not a fork: a
    fork of a public repository cannot be private.
 2. Give access only to the maintainers who handle security fixes.
-3. Enable Actions, and add the secrets the workflows use (currently
-   `BACKPORT_APP_ID` and `BACKPORT_APP_PRIVATE_KEY`, if set in the public
-   repository). Actions minutes are billed for private repositories.
+3. Enable Actions, and add the variables and secrets the workflows use
+   (currently the variable `BACKPORT_APP_ID` and the secret
+   `BACKPORT_APP_PRIVATE_KEY`, if set in the public repository). Actions minutes are billed for private repositories.
 4. Seed it with the branches and tags of the public repository:
 
    ```
@@ -212,9 +212,9 @@ Tokens: with only the default `GITHUB_TOKEN`, the backport pull requests do not
 start CI (GitHub does not trigger workflows from that token's pushes; push a
 commit to the branch to start it), and a fix which changes `.github/workflows/`
 cannot be pushed at all, so the workflow comments with the manual commands
-instead. Configuring a GitHub App in the repository secrets `BACKPORT_APP_ID`
-and `BACKPORT_APP_PRIVATE_KEY`, with contents, pull requests and workflows
-write access, removes both restrictions. It is a separate App from the one
+instead. Configuring a GitHub App in the repository variable `BACKPORT_APP_ID`
+and the repository secret `BACKPORT_APP_PRIVATE_KEY`, with contents, pull
+requests and workflows write access, removes both restrictions. It is a separate App from the one
 which publishes releases, and must not be a bypass actor of the release branch
 and tag rulesets: every workflow run in the repository can read repository
 secrets.
