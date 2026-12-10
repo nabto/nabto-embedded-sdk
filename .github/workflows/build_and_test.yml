@@ -2,17 +2,18 @@ name: Build And Test Linux Mac Windows
 
 on:
   push:
-  release:
-    types: [published]
+    branches: [master, 'releases/**']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a branch cancels the runs for the previous commit. Runs on
-# master and for releases always complete.
+# Pull requests cancel the run for their previous commit. Pushes to master and
+# the release branches always run to completion.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.event_name != 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
@@ -74,6 +75,7 @@ jobs:
 
       - if: matrix.workflow.os == 'windows-2022'
         name: Test run
+        shell: pwsh
         run: |
           netsh advfirewall firewall add rule name="embedded_unit_test" dir=in action=allow program="${{ github.workspace }}\build\${{ matrix.workflow.name }}\install\bin\embedded_unit_test.exe" enable=yes
           ${{ github.workspace }}\build\${{ matrix.workflow.name }}\install\bin\embedded_unit_test.exe -l test_suite --detect_memory_leaks=0
