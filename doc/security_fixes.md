@@ -194,7 +194,11 @@ has one of two labels:
 Which commits are cherry-picked depends on how the pull request was merged:
 for a merge commit, the commits of the pull request without the merge commit;
 for a rebase merge, the rebased commits on `master`; for a squash merge, the
-squash commit.
+squash commit. Merges inside the pull request, e.g. of `master` into its
+branch, are not cherry-picked. If such a merge records a change of its own,
+like a conflict resolution, and the pull request was merged with a merge
+commit, the workflow picks nothing: it comments on the pull request and fails,
+and the backport is done by hand.
 
 Where a cherry-pick does not apply, the workflow comments on the original pull
 request with the conflicting files and the commands to do that backport by
