@@ -3,9 +3,9 @@
 Changelog entries for changes which have not been released yet.
 
 A change which is worth mentioning to users of the SDK adds a file to this
-directory in the same PR as the change itself. When a release is made, the
-entries are merged into `CHANGELOG.md` on the release branch and removed from
-this directory.
+directory in the same PR as the change itself. When a final release is
+prepared, the entries are merged into `CHANGELOG.md` and removed from this
+directory.
 
 This way the changelog is written while the change is fresh, by the person who
 made it, and two branches never conflict over the same lines in `CHANGELOG.md`.
@@ -35,7 +35,9 @@ The valid sections are, in the order they appear in a released version:
  * `### Bug fixes` — fixes.
  * `### Security` — fixes with a security impact.
 
-Sub-bullets are written as ` * * `, like in `CHANGELOG.md`.
+Sub-bullets are written as ` * * `, like in `CHANGELOG.md`. The order above is
+the order of the released block; within an entry file the sections may come in
+any order, and the release puts them in this order.
 
 A single entry may use several sections, which is the normal case for a change
 that both adds something and breaks something:
@@ -54,26 +56,30 @@ they have to do about it. An entry which only makes sense to us ("refactored
 
 ## Making a release
 
-Releases are made on a release branch (`releases/5.16`, `releases/5.17`, ...)
-and the assembled `CHANGELOG.md` lives on that branch; `master` receives the new
-block afterwards, see [RELEASING.md](../RELEASING.md). The entries are folded
-into it by hand — or by an AI agent given this section — as follows:
+How a release is made is described in [RELEASING.md](../RELEASING.md). The
+entries are folded into `CHANGELOG.md` by `build-scripts/changelog.py`, in the
+pull request which prepares a final release:
 
-1. Check out the release branch and verify that the changes being released, and
-   their entry files, are on it.
-2. Read every `changelog.d/*.md` except this `00README.md`.
-3. Build one new block headed `## [<version>] <YYYY-MM-DD>`, e.g.
-   `## [5.16.0] 2026-09-10`. Note the bare date: the pre-5.11 versions further
-   down `CHANGELOG.md` write ` - ` before the date, do not imitate those.
-4. In that block, write the sections in the order listed above, leaving out the
-   ones nobody wrote. Bullets from different entry files under the same section
-   are concatenated, in filename order. Keep the wording verbatim: a release
-   merges and orders entries, it does not rewrite them.
-5. Insert the block directly under the `# Changelog` title, above the previous
-   version's `## [...]` heading, with a blank line on either side.
-6. `git rm` every entry file read in step 2, and only those.
-7. Commit the changelog and the removals together as `changelog for <version>`,
-   then tag and release as described in [../RELEASING.md](../RELEASING.md).
+```
+python3 build-scripts/changelog.py fold 5.16.1
+```
+
+`fold` reads every `changelog.d/*.md` except this `00README.md` and builds one
+block headed `## [<version>] <YYYY-MM-DD>`. In that block, the sections come in
+the order listed above, leaving out the ones nobody wrote; bullets from
+different entry files under the same section are concatenated, in filename
+order, with their wording unchanged. The block is inserted above the previous
+version's `## [...]` heading, and the entry files are removed with `git rm`.
+
+Pre-releases (`5.17.0-rc.0`) are not folded and get no block in `CHANGELOG.md`;
+their release notes are the pending entries, as printed by
+`python3 build-scripts/changelog.py notes --pending`.
+
+The Changelog workflow runs `python3 build-scripts/changelog.py check` on pull
+requests and on pushes to `master` and the release branches. It fails on an
+entry file with an unknown, duplicated or empty section or with text outside a
+bullet, and on a `CHANGELOG.md` whose version headings are malformed, repeated
+or not newest first.
 
 A bugfix which is cherry-picked from `master` to a release branch brings its
 entry file along, so it is consumed twice: once on the release branch for the
