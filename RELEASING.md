@@ -167,14 +167,13 @@ Not done yet. The Release workflow cannot publish, and the Backport workflow
 runs with the default token, until an organization or repository admin has done
 the following.
 
-**GitHub App.** Create a GitHub App owned by the `nabto` organization, installed
-on `nabto-embedded-sdk` only, with the repository permissions Contents: read and
-write and Pull requests: read and write, plus Workflows: read and write if it is
-also used for backports (backport.yml requests that permission, and the token
-request fails without it). Generate a private key.
+**Release App.** Create a GitHub App owned by the `nabto` organization,
+installed on `nabto-embedded-sdk` only, with the repository permissions
+Contents: read and write and Pull requests: read and write. Generate a private
+key.
 
 **Rulesets.** In the organization rulesets `release-branch-creation-protection`
-and `release-tag-creation-protection`, add the App as a bypass actor, mode
+and `release-tag-creation-protection`, add the release App as a bypass actor, mode
 Always. The workflow creates `releases/X.Y` and the `v*` tags with it.
 
 **Environment `release`.** Create it in the repository settings with:
@@ -186,18 +185,16 @@ Always. The workflow creates `releases/X.Y` and the `v*` tags with it.
  * Environment secrets `RELEASE_APP_ID` (the App ID) and
    `RELEASE_APP_PRIVATE_KEY` (the private key in PEM format).
 
-**Backport token.** backport.yml reads `RELEASE_APP_ID` and
-`RELEASE_APP_PRIVATE_KEY` too, but it does not run in the `release` environment,
-so it only sees repository and organization secrets. Without them it uses
-`GITHUB_TOKEN`: backport pull requests do not start CI until someone pushes to
-them, and backports which change `.github/workflows/` are left to a maintainer.
-Storing the release App's key as a repository secret removes that, but exposes
-it to every workflow run in the repository, so anyone with write access could
-use the App to create release branches and tags without approval. Either keep
-backport on `GITHUB_TOKEN`, or create a second App without any ruleset bypass,
-with Contents, Pull requests and Workflows read and write, and store it in the
-repository secrets under the same two names; the environment secrets take
-precedence over them in the release jobs.
+**Backport App.** Create a second GitHub App the same way, with the repository
+permissions Contents, Pull requests and Workflows: read and write, and store it
+in the repository secrets `BACKPORT_APP_ID` and `BACKPORT_APP_PRIVATE_KEY`.
+backport.yml does not run in the `release` environment, so it cannot use the
+release App. Do not add this App to the rulesets above: every workflow run in
+the repository can read repository secrets, so anyone with write access can
+act as this App, and it must not be able to create release branches or tags.
+Without these secrets backport.yml uses `GITHUB_TOKEN`: backport pull requests
+do not start CI until someone pushes to them, and backports which change
+`.github/workflows/` are left to a maintainer.
 
 **Labels.** Create `backport-to-patched` and `no-backport`:
 
@@ -208,7 +205,7 @@ gh label create no-backport --description "Not to be backported"
 
 **Required status checks.** Require these checks, source GitHub Actions, on
 `master` and `releases/**`, and enable "Do not require status checks on
-creation" so the App can still create `releases/X.Y`:
+creation" so the release App can still create `releases/X.Y`:
 
  * `Check changelog`
  * `build-and-test`
