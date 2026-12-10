@@ -303,7 +303,7 @@ def manual_comment(pr, branch, commits, reason, files):
     elif reason == "workflows":
         why = ("The backport to `%s` changes `.github/workflows/`, which the "
                "workflow's `GITHUB_TOKEN` may not push. Configure the "
-               "`RELEASE_APP_ID`/`RELEASE_APP_PRIVATE_KEY` app, or push it "
+               "`BACKPORT_APP_ID`/`BACKPORT_APP_PRIVATE_KEY` app, or push it "
                "by hand.\n" % branch)
     else:
         why = "The backport to `%s` failed: %s\n" % (branch, reason)
