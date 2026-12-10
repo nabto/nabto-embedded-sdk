@@ -161,13 +161,13 @@ delete the mirror's fix branches.
 3. Review and merge. The commits were reviewed in the mirror; the review here
    confirms that the branches are the ones that were tested.
 4. Release every patched branch as described in RELEASING.md, by dispatching
-   the `Release` workflow (`.github/workflows/release.yml`) once per branch with
-   the inputs `version` (e.g. `5.16.1`), `ref` (e.g. `releases/5.16`) and
-   `dry_run`. A dry run first, then the real run, e.g.
+   the `Release` workflow (`.github/workflows/release.yml`) on each branch
+   with the inputs `version` (e.g. `5.16.1`) and `dry_run`. A dry run first,
+   then the real run, e.g.
 
    ```
    gh workflow run release.yml --repo nabto/nabto-embedded-sdk \
-     -f version=5.16.1 -f ref=releases/5.16 -f dry_run=true
+     --ref releases/5.16 -f version=5.16.1 -f dry_run=true
    ```
 
 5. Publish the security advisory once the releases are out. Publishing makes
