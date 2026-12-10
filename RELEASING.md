@@ -103,10 +103,11 @@ exist yet, it goes into `master`.
    For a minor released from `master` there is nothing to bring, and it opens
    none. If the job fails, the run's summary lists the commands to do it by
    hand.
-5. Update [BRANCHES.md](BRANCHES.md) on `master` by hand: the latest release,
-   and for a minor the new branch and the end date of the previous minor. The
-   Backport workflow reads the table and fails while a branch is patched until
-   "Twelve months after X.Y is released" and X.Y is listed.
+5. For a new minor only, update the table in [BRANCHES.md](BRANCHES.md) on
+   `master` by hand: add the new branch with — as its end date, and write the
+   end date of the previous minor, twelve months after the release, as
+   `YYYY-MM-DD`. The Backport workflow reads the table to find the patched
+   branches. A patch release or a pre-release does not change it.
 
 ### Dry run
 
