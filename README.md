@@ -21,8 +21,8 @@ Or download a full source bundle (`nabto-embedded-sdk.zip`) from the [latest rel
 Released changes are described in [CHANGELOG.md](CHANGELOG.md).
 
 Changes which are not released yet are kept as one file per change in
-[changelog.d/](changelog.d/) and merged into `CHANGELOG.md` when a release is
-made. See [changelog.d/00README.md](changelog.d/00README.md) for how to write an
+[changelog.d/](changelog.d/) and merged into `CHANGELOG.md` when a final release
+is made. See [changelog.d/00README.md](changelog.d/00README.md) for how to write an
 entry and how a release assembles them.
 
 ## Branches
@@ -36,6 +36,13 @@ policy](https://www.nabto.com/docs/developer/systems/security-support.html).
 
 How a bugfix reaches the release branches which need it, and how a release is
 made, is described in [RELEASING.md](RELEASING.md).
+
+## Security
+
+Report vulnerabilities privately as described in Nabto's
+[security policy](https://github.com/nabto/nabto-embedded-sdk/security/policy).
+Security fixes are made for the branches [BRANCHES.md](BRANCHES.md) lists as
+patched.
 
 ## Building and Testing
 
@@ -113,8 +120,10 @@ the `src/modules` folder.
 ### Overriding the version number
 
 The version number is automatically generated from the git tag when building
-from a clean repository which has a specific tag, otherwise the version is made
-up from various information such as the latest git commit etc.
+from a clean repository whose current commit has a `v<version>` tag, otherwise
+the version is made up from various information such as the latest git commit
+etc. If the commit has several such tags, a final release is preferred over
+pre-releases, and among several the highest version is used.
 
 In some build environments it is necessary to provide version information
 manually, this can be done with the CMake variable `NABTO_DEVICE_VERSION` which

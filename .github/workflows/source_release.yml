@@ -1,64 +1,97 @@
 name: Source Release
 on:
   push:
-  release:
-    types: [published]
+    branches: [master, 'releases/**']
+  pull_request:
+  workflow_dispatch:
+  # The release workflow (release.yml) builds the source zip with this
+  # workflow, with the version it is releasing. Like build_artifacts.yml it
+  # builds the commit release.yml runs on, and takes no ref.
+  workflow_call:
+    inputs:
+      version:
+        description: >
+          The version written to src/core/nc_version.c, without a leading v.
+          Empty derives it from git, see cmake-scripts/nabto_version.cmake.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# A new push to a branch cancels the runs for the previous commit. Runs on
-# master and for releases always complete.
+# Pull requests cancel the run for their previous commit. Pushes to master and
+# the release branches always run to completion. A called workflow inherits
+# github.workflow and github.ref from its caller, see build_artifacts.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.event_name != 'release' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.version && format('-call-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The source zip is a release asset. It is built on every push to master and
+  # the release branches, but on a pull request only when the pull request
+  # changes how a release is built. The same check is in build_artifacts.yml.
+  changes:
+    name: Release build needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      release-build: ${{ steps.filter.outputs.release-build }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "release-build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          pattern='^(build-scripts/(linux\.sh|mac\.sh|generate_sbom\.py|toolchains/|vcpkg/)|\.github/workflows/(build_artifacts|source_release|release)\.yml|\.github/actions/|CMakePresets\.json|vcpkg(-configuration)?\.json|3rdparty/vcpkg$|(.*/)?CMakeLists\.txt$|.*\.cmake$|cmake/|cmake-scripts/)'
+          if grep -qE "$pattern" <<< "$files"; then
+            echo "release-build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The pull request does not change the release build, skipping it."
+            echo "release-build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: changes
+    if: needs.changes.outputs.release-build == 'true'
     timeout-minutes: 20
-    name: Build
+    name: Build (source zip)
     runs-on: ubuntu-22.04
+    env:
+      NABTO_DEVICE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
           path: nabto-embedded-sdk
           fetch-depth: 0
+      # The zip carries the generated version file, as it is not a git
+      # checkout. An empty NABTO_DEVICE_VERSION derives the version from git.
       - name: Generate src/core/nc_version.c
-        run: mkdir builddir && cd builddir && cmake ${{ github.workspace }}/nabto-embedded-sdk && make GENERATE_VERSION
+        run: mkdir builddir && cd builddir && cmake -DNABTO_DEVICE_VERSION="$NABTO_DEVICE_VERSION" ${{ github.workspace }}/nabto-embedded-sdk && make GENERATE_VERSION
 
       - name: Create zip
         run: mkdir -p ${{ github.workspace }}/artifacts && zip -r ${{ github.workspace }}/artifacts/nabto-embedded-sdk.zip nabto-embedded-sdk -x '*.git*' '*artifacts*'
+
+      - if: inputs.version != ''
+        name: Check version
+        run: |
+          expected="nc_version_str = \"$NABTO_DEVICE_VERSION\""
+          if ! unzip -p artifacts/nabto-embedded-sdk.zip nabto-embedded-sdk/src/core/nc_version.c | grep -qF -- "$expected"; then
+            echo "::error::src/core/nc_version.c in the zip does not contain the version $NABTO_DEVICE_VERSION"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
           name: source
           path: ${{ github.workspace }}/artifacts/nabto-embedded-sdk.zip
           overwrite: true
-
-  release-assets:
-    timeout-minutes: 20
-    name: Release Assets
-    needs: build
-    runs-on: ubuntu-22.04
-    permissions:
-      # give access to upload an artifacts to gh releases
-      contents: write
-
-    if: github.event_name == 'release'
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: source
-          path: ./source
-      - name: list files
-        run: ls -R
-      - name: Upload Source Asset
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ./source/nabto-embedded-sdk.zip
-          asset_name: nabto-embedded-sdk.zip
-          asset_content_type: application/zip

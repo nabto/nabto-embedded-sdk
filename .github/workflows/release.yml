@@ -1,0 +1,399 @@
+name: Release
+
+# Makes a release of the SDK: checks that the commit has passed CI, builds the
+# release assets with the version compiled in, and, after approval in the
+# release environment, publishes the GitHub release, which creates the tag. The
+# tag is created last, so a failed build never leaves a tag or a half populated
+# release behind.
+#
+# It releases the commit it runs on, github.sha, and nothing else: no job
+# checks out and runs code of another ref, so the build recipe, the scripts and
+# the Actions cache all belong to the branch the workflow runs on. Dispatch it
+# on the branch to release:
+#   gh workflow run release.yml --ref releases/5.16 -f version=5.16.1
+#   gh workflow run release.yml --ref master -f version=5.17.0-rc.0
+# A release runs on releases/X.Y, or on master for X.Y.0 and its pre-releases
+# while releases/X.Y does not exist yet; publishing then creates the branch.
+# See .github/actions/release-validate/validate.sh.
+#
+# A dry run does everything except publishing: it creates a draft release with
+# all the assets and deletes it again. It may run on any branch, and builds that
+# branch. It runs every week on master with a made up version, so the release
+# path is known to work before a release is due.
+
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Scheduled release dry run'
+  || format('Release {0} from {1}{2}', inputs.version, github.ref_name, inputs.dry_run && ' (dry run)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without a leading v, e.g. 5.16.1 or 5.17.0-rc.0
+        required: true
+        type: string
+      dry_run:
+        description: Dry run, build and draft the release but do not publish it
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.version || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      statuses: read
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      tag: ${{ steps.validate.outputs.tag }}
+      sha: ${{ steps.validate.outputs.sha }}
+      release-branch: ${{ steps.validate.outputs.release-branch }}
+      create-branch: ${{ steps.validate.outputs.create-branch }}
+      prerelease: ${{ steps.validate.outputs.prerelease }}
+      latest: ${{ steps.validate.outputs.latest }}
+      dry-run: ${{ steps.validate.outputs.dry-run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: validate
+        uses: ./.github/actions/release-validate
+        with:
+          version: ${{ inputs.version }}
+          dry-run: ${{ inputs.dry_run || false }}
+          token: ${{ github.token }}
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          SHA: ${{ steps.validate.outputs.sha }}
+          RELEASE_BRANCH: ${{ steps.validate.outputs.release-branch }}
+          CREATE_BRANCH: ${{ steps.validate.outputs.create-branch }}
+          PRERELEASE: ${{ steps.validate.outputs.prerelease }}
+          LATEST: ${{ steps.validate.outputs.latest }}
+          DRY_RUN: ${{ steps.validate.outputs.dry-run }}
+        run: |
+          {
+            echo "### Release $VERSION"
+            echo
+            echo "| | |"
+            echo "|-|-|"
+            echo "| Runs on | \`$GITHUB_REF_NAME\` |"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Release branch | \`$RELEASE_BRANCH\`$([ "$CREATE_BRANCH" = true ] && echo ' (created when published)') |"
+            echo "| Pre-release | $PRERELEASE |"
+            echo "| Latest release | $LATEST |"
+            echo "| Dry run | $DRY_RUN |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The workflows which build the assets on every push to master and the
+  # release branches, here run on this run's commit with the version set.
+  build-artifacts:
+    name: Build artifacts
+    needs: validate
+    uses: ./.github/workflows/build_artifacts.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      version: ${{ needs.validate.outputs.version }}
+
+  source:
+    name: Source
+    needs: validate
+    uses: ./.github/workflows/source_release.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      version: ${{ needs.validate.outputs.version }}
+
+  # Waits for approval in the release environment, which holds the credentials
+  # of the GitHub App allowed to create release branches and v* tags.
+  publish:
+    name: Publish
+    needs: [validate, build-artifacts, source]
+    if: needs.validate.outputs.dry-run == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    # One release is published at a time, so that each decides whether it is
+    # the latest release knowing the ones published before it.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      REPO: ${{ github.repository }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+      SHA: ${{ needs.validate.outputs.sha }}
+      RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - name: Check the release app credentials
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::The release environment has no RELEASE_APP_ID variable or no RELEASE_APP_PRIVATE_KEY secret. An organization admin must create the release GitHub App, make it a bypass actor of the release branch and tag creation rulesets, and store its App ID in that variable and a private key in that secret of the release environment. Nothing has been published."
+            exit 1
+          fi
+
+      - id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # The released commit, which is the workflow's own.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Release notes
+        run: |
+          if [ "$PRERELEASE" = true ]; then
+            python3 build-scripts/changelog.py notes --pending > "$RUNNER_TEMP/notes.md"
+          else
+            python3 build-scripts/changelog.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Draft the release
+        uses: ./.github/actions/release-draft
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          tag: ${{ needs.validate.outputs.tag }}
+          title: ${{ needs.validate.outputs.tag }}
+          sha: ${{ needs.validate.outputs.sha }}
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          notes-file: ${{ runner.temp }}/notes.md
+
+      # The first release of a minor, or its first pre-release, run on master,
+      # creates the release branch at the released commit. This is done last
+      # before publishing, so that a failure in the notes or the draft leaves no
+      # branch behind. A run on the release branch released the branch tip as
+      # it was when the run was dispatched; it must still be on the branch.
+      - name: Create the release branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if gh api "repos/$REPO/git/ref/heads/$RELEASE_BRANCH" --silent 2>/dev/null; then
+            status=$(gh api "repos/$REPO/compare/$RELEASE_BRANCH...$SHA" --jq .status)
+            if [ "$status" != identical ] && [ "$status" != behind ]; then
+              echo "::error::$RELEASE_BRANCH exists and does not contain $SHA"
+              exit 1
+            fi
+            echo "$RELEASE_BRANCH exists and contains $SHA"
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/heads/$RELEASE_BRANCH" -f sha="$SHA" --silent
+            echo "Created $RELEASE_BRANCH at $SHA"
+            echo "Created the release branch \`$RELEASE_BRANCH\` at \`$SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Publishing creates the tag at the target commit.
+      - id: publish
+        name: Publish the release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          # Decided here and not in the validate job: another release may have
+          # been published while this one was built and waited for approval.
+          latest=false
+          if [ "$PRERELEASE" = false ]; then
+            latest=$(.github/actions/release-validate/latest.sh "$REPO" "$VERSION")
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest="$latest"
+
+      - name: Check the tag
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LATEST: ${{ steps.publish.outputs.latest }}
+        run: |
+          tagged=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG points at $tagged, not at $SHA"
+            exit 1
+          fi
+          url=$(gh release view "$TAG" --repo "$REPO" --json url --jq .url)
+          echo "Published [$TAG]($url) at \`$SHA\`, latest: $LATEST." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the draft release
+        if: failure() && steps.publish.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --repo "$REPO" --yes
+            echo "Deleted the draft release $TAG"
+          fi
+
+  dry-run-publish:
+    name: Dry run publish
+    needs: [validate, build-artifacts, source]
+    if: needs.validate.outputs.dry-run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      REPO: ${{ github.repository }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Release notes
+        run: |
+          if [ "$PRERELEASE" = true ]; then
+            args=(notes --pending)
+          else
+            args=(notes "$VERSION")
+          fi
+          if ! python3 build-scripts/changelog.py "${args[@]}" > "$RUNNER_TEMP/notes.md"; then
+            echo "::warning::changelog.py ${args[*]} failed; a release would stop here"
+            echo "Dry run of v$VERSION: changelog.py ${args[*]} failed." > "$RUNNER_TEMP/notes.md"
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Draft the release
+        uses: ./.github/actions/release-draft
+        with:
+          token: ${{ github.token }}
+          tag: ${{ needs.validate.outputs.tag }}
+          title: Dry run of v${{ needs.validate.outputs.version }}
+          sha: ${{ needs.validate.outputs.sha }}
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          notes-file: ${{ runner.temp }}/notes.md
+
+      # The dry run tag is dryrun-<run id>, which no real release uses.
+      - name: Delete the draft release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --repo "$REPO" --yes
+            echo "Deleted the draft release $TAG"
+          fi
+
+  # Brings the new CHANGELOG.md block, and for a minor the removal of the
+  # changelog.d entries it consumed, to master in a pull request. The release
+  # is published by now, so a failure here does not fail the run; the summary
+  # says what to do by hand.
+  #
+  # The run is on the release branch, or on master for a minor released before
+  # its release branch existed. master is checked out into master/ only as data:
+  # changelog.py of this run's own commit edits it, and nothing in it is run.
+  changelog-pr:
+    name: Changelog pull request
+    needs: [validate, publish]
+    if: needs.validate.outputs.dry-run == 'false' && needs.validate.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    environment: release
+    permissions:
+      contents: read
+    env:
+      REPO: ${{ github.repository }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
+      SHA: ${{ needs.validate.outputs.sha }}
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The released commit, for build-scripts/changelog.py.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # With all branches, as changelog.py import needs the history of both
+      # master and the released commit. The App's token, so the pull request
+      # runs CI.
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          path: master
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - id: check
+        name: Check master
+        run: |
+          if python3 build-scripts/changelog.py --repo master notes "$VERSION" > /dev/null 2>&1; then
+            echo "The $VERSION block is already on master."
+            echo "The $VERSION block is already in CHANGELOG.md on master." >> "$GITHUB_STEP_SUMMARY"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.check.outputs.needed == 'true'
+        name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          branch="changelog-$VERSION-master"
+          user_id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)
+          git -C master config user.name "${APP_SLUG}[bot]"
+          git -C master config user.email "$user_id+${APP_SLUG}[bot]@users.noreply.github.com"
+          git -C master switch -c "$branch"
+          python3 build-scripts/changelog.py --repo master import "$SHA" "$VERSION"
+          git -C master add -A CHANGELOG.md changelog.d
+          git -C master commit -m "Bring the $VERSION changelog to master" \
+            -m "The $VERSION block of CHANGELOG.md on $RELEASE_BRANCH, made by the release workflow with build-scripts/changelog.py import."
+          git -C master push origin "$branch"
+          url=$(gh pr create --repo "$REPO" --base master --head "$branch" \
+            --title "Bring the $VERSION changelog to master" \
+            --body "Brings the \`$VERSION\` block of \`CHANGELOG.md\` from \`$RELEASE_BRANCH\` to master, so master lists every released version. Made by \`build-scripts/changelog.py import $SHA $VERSION\` in the release workflow.")
+          echo "Opened $url"
+          echo "Opened $url to bring the $VERSION changelog to master." >> "$GITHUB_STEP_SUMMARY"
+
+      - if: failure()
+        name: Manual steps
+        run: |
+          {
+            echo "### The changelog pull request was not opened"
+            echo
+            echo "$VERSION is released. Bring its changelog to master by hand:"
+            echo
+            echo '```'
+            echo "git fetch origin"
+            echo "git switch -c changelog-$VERSION-master origin/master"
+            echo "python3 build-scripts/changelog.py import origin/$RELEASE_BRANCH $VERSION"
+            echo "git add -A CHANGELOG.md changelog.d"
+            echo "git commit -m 'Bring the $VERSION changelog to master'"
+            echo "git push -u origin HEAD"
+            echo "gh pr create --base master --fill"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::warning::The changelog pull request for $VERSION was not opened, see the summary for the manual steps"

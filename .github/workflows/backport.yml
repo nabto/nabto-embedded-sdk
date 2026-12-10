@@ -1,0 +1,214 @@
+name: Backport
+
+# Cherry-picks a pull request merged into master to every branch BRANCHES.md
+# lists as receiving security patches, when it has the backport-to-patched
+# label. One pull request is opened per branch; a branch where the cherry-pick
+# does not apply gets a comment on the original pull request with the commands
+# to do it by hand. See doc/security_fixes.md.
+#
+# Security: pull_request_target runs with a write token, also for pull
+# requests from forks. This workflow therefore
+#  * does nothing unless the pull request is merged into master, so the only
+#    code it ever acts on has been reviewed and is on master;
+#  * checks out master, never the pull request head, and runs backport.py from
+#    a copy taken before any release branch is checked out;
+#  * fetches the pull request head only as git objects, to read commit
+#    metadata, and never checks it out or runs anything from it;
+#  * passes every string from the event (title, ...) through env:, never by
+#    ${{ }} interpolation into run: scripts.
+#
+# Tokens: pushes and pull requests made with the default GITHUB_TOKEN do not
+# start other workflows, so CI does not run on the backport pull requests, and
+# GITHUB_TOKEN may not push commits which change .github/workflows/. When the
+# repository variable BACKPORT_APP_ID and the repository secret
+# BACKPORT_APP_PRIVATE_KEY are set, a token of that GitHub App is used
+# instead, which has neither restriction. Without them, backports touching
+# .github/workflows/ are left to a maintainer with a comment, and the pull
+# request body says how to start CI.
+#
+# This is not the App of the release workflow. Repository secrets can be read
+# by any workflow run in the repository, so the backport App must not be a
+# bypass actor of the release branch and tag rulesets; the release App's key
+# stays in the release environment, behind its approval.
+
+on:
+  pull_request_target:
+    types: [closed, labeled]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    name: Backport
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'master' &&
+      contains(github.event.pull_request.labels.*.name, 'backport-to-patched') &&
+      (github.event.action == 'closed' || github.event.label.name == 'backport-to-patched')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      HAS_APP: ${{ vars.BACKPORT_APP_ID != '' && secrets.BACKPORT_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.BACKPORT_APP_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # master, never the pull request head.
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token || github.token }}
+
+      - name: Backport
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          # Take the script and the table from master before release branches
+          # are checked out in this working tree.
+          tools="$RUNNER_TEMP/backport"
+          mkdir -p "$tools"
+          cp build-scripts/backport.py BRANCHES.md "$tools/"
+          bp() { python3 "$tools/backport.py" "$@"; }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+
+          # Objects only, for commit metadata; nothing is checked out.
+          git fetch --no-tags origin "+refs/pull/$PR/head:refs/backport/head"
+          # Assignments, not process substitution, so a failure stops the job.
+          if ! out="$(bp commits --merge-sha "$MERGE_SHA" --head-sha "$HEAD_SHA" --count "$PR_COMMITS" 2> "$RUNNER_TEMP/commits.err")"; then
+            cat "$RUNNER_TEMP/commits.err" >&2
+            mark="<!-- backport-manual:commits -->"
+            comments="$(gh pr view "$PR" --json comments --jq '.comments[].body')"
+            if ! grep -qF -- "$mark" <<< "$comments"; then
+              {
+                echo "$mark"
+                echo "The backport workflow cannot tell which commits to cherry-pick for this pull request:"
+                echo
+                echo '```'
+                cat "$RUNNER_TEMP/commits.err"
+                echo '```'
+                echo
+                echo "Backport it by hand to the patched branches in \`BRANCHES.md\`, see \`doc/security_fixes.md\`."
+              } > "$RUNNER_TEMP/comment.md"
+              gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+            fi
+            exit 1
+          fi
+          mapfile -t commits <<< "$out"
+          out="$(bp branches --file "$tools/BRANCHES.md")"
+          mapfile -t branches <<< "$out"
+          echo "Commits: ${commits[*]}"
+          echo "Patched branches: ${branches[*]}"
+
+          # Read into a variable first: grep -q stops reading at the first
+          # match, and with pipefail a writer killed by that fails the pipe.
+          changed="$(git show --name-only --format= "${commits[@]}")"
+          touches_workflows=false
+          if grep -q '^\.github/workflows/' <<< "$changed"; then
+            touches_workflows=true
+          fi
+          touches_changelog=false
+          if grep -q '^changelog\.d/' <<< "$changed"; then
+            touches_changelog=true
+          fi
+          default_token=true
+          if [ "$HAS_APP" = "true" ]; then default_token=false; fi
+
+          failed=()
+
+          # Comment on the original pull request once per backport branch.
+          manual() { # branch reason [files...]
+            local b="$1" reason="$2"; shift 2
+            local args=() f
+            for f in "$@"; do args+=(--file "$f"); done
+            local mark
+            mark="<!-- backport-manual:$(bp branch-name "$PR" "$b") -->"
+            local comments
+            comments="$(gh pr view "$PR" --json comments --jq '.comments[].body')"
+            if grep -qF -- "$mark" <<< "$comments"; then
+              echo "Already commented for $b"
+            else
+              bp manual-comment --pr "$PR" --branch "$b" --reason "$reason" "${args[@]}" "${commits[@]}" > "$RUNNER_TEMP/comment.md"
+              gh pr comment "$PR" --body-file "$RUNNER_TEMP/comment.md"
+            fi
+            failed+=("$b ($reason)")
+          }
+
+          for b in "${branches[@]}"; do
+            [ "$b" = "$PR_BASE" ] && continue
+            bb="$(bp branch-name "$PR" "$b")"
+            echo "::group::$b -> $bb"
+
+            existing="$(gh pr list --head "$bb" --base "$b" --state all --json url --jq '.[0].url // ""')"
+            if [ -n "$existing" ]; then
+              echo "Backport exists: $existing"
+              echo "::endgroup::"
+              continue
+            fi
+
+            if ! git rev-parse --verify -q "refs/remotes/origin/$b" > /dev/null; then
+              echo "::error::Branch $b from BRANCHES.md does not exist"
+              failed+=("$b (missing)")
+              echo "::endgroup::"
+              continue
+            fi
+
+            old_changelog=()
+            if [ "$touches_changelog" = "true" ] && [ -z "$(git ls-tree -d "origin/$b" changelog.d)" ]; then
+              old_changelog=(--old-changelog)
+            fi
+            token_flag=()
+            if [ "$default_token" = "true" ]; then token_flag=(--default-token); fi
+
+            # Reuse a branch pushed by an earlier run which failed before
+            # opening the pull request.
+            if ! git ls-remote --exit-code --heads origin "$bb" > /dev/null; then
+              if [ "$touches_workflows" = "true" ] && [ "$default_token" = "true" ]; then
+                manual "$b" workflows
+                echo "::endgroup::"
+                continue
+              fi
+              git checkout -q -B "$bb" "origin/$b"
+              if ! git cherry-pick -x "${commits[@]}"; then
+                mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
+                git cherry-pick --abort || git reset -q --hard
+                manual "$b" conflict "${conflicts[@]}"
+                echo "::endgroup::"
+                continue
+              fi
+              git push origin "HEAD:refs/heads/$bb"
+            fi
+
+            bp pr-body --pr "$PR" --branch "$b" "${old_changelog[@]}" "${token_flag[@]}" "${commits[@]}" > "$RUNNER_TEMP/body.md"
+            gh pr create --base "$b" --head "$bb" --title "[$b] $PR_TITLE" --body-file "$RUNNER_TEMP/body.md"
+            echo "::endgroup::"
+          done
+
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Backport needs a maintainer for: ${failed[*]} (see the comments on #$PR)"
+            exit 1
+          fi
