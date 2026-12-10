@@ -41,8 +41,7 @@ Merge pull requests into `releases/**` with a merge commit.
 
 ## Making a release
 
-Every release is made by the Release workflow, run from `master`; `5.15` and
-`5.14` are the exception, see [Known limits](#known-limits).
+Every release is made by the Release workflow, run from `master`.
 
 ```
 gh workflow run release.yml -f version=5.16.1
@@ -156,42 +155,8 @@ would carry a `0.0.0-branch...` version, and its `build_artifacts.yml` and
 `source_release.yml` run on the published release and fail trying to upload
 assets which are already there.
 
-### Releases of 5.15 and 5.14
-
-The branches `5.15` and `5.14` predate the workflow and cannot be released by
-it. Backports reach them as above, with the entry file added as a new
-`changelog.d/` file. A patch release of them, e.g. `5.15.2`, is made by hand:
-
-1. Fold the entries with a `master` checkout's script, in a pull request into
-   `5.15`:
-
-   ```
-   git switch -c fold-5.15.2 origin/5.15
-   python3 <master checkout>/build-scripts/changelog.py --repo . fold 5.15.2
-   git commit -m "changelog for 5.15.2"
-   git push -u origin HEAD
-   gh pr create --base 5.15 --fill
-   ```
-
-2. After the merge and green CI, tag the merge commit and push the tag:
-
-   ```
-   git tag v5.15.2 <commit>
-   git push origin v5.15.2
-   ```
-
-   The `release-tag-creation-protection` ruleset only lets its bypass actors
-   create `v*` tags, so this is done by one of them.
-
-3. Publish a GitHub release for the tag by hand, not marked as the latest
-   release. Publishing starts the branch's own `build_artifacts.yml` and
-   `source_release.yml` from the tagged commit; their `Release Assets` jobs
-   build and attach that branch's executables and `nabto-embedded-sdk.zip`,
-   with the version taken from the tag. Check that the assets arrive.
-
-4. Bring the block to `master` in a pull request, with
-   `python3 build-scripts/changelog.py import origin/5.15 5.15.2`, and update
-   BRANCHES.md.
+The branches `5.15` and `5.14`, made before 5.16, cannot be released by the
+workflow. They receive no further releases, see BRANCHES.md.
 
 ## One-time setup
 
@@ -207,9 +172,7 @@ request fails without it). Generate a private key.
 
 **Rulesets.** In the organization rulesets `release-branch-creation-protection`
 and `release-tag-creation-protection`, add the App as a bypass actor, mode
-Always. The workflow creates `releases/X.Y` and the `v*` tags with it. The
-people who tag `5.15` and `5.14` releases by hand stay in the tag ruleset's
-bypass list.
+Always. The workflow creates `releases/X.Y` and the `v*` tags with it.
 
 **Environment `release`.** Create it in the repository settings with:
 
