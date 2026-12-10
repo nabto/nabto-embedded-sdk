@@ -20,10 +20,11 @@ name: Backport
 # Tokens: pushes and pull requests made with the default GITHUB_TOKEN do not
 # start other workflows, so CI does not run on the backport pull requests, and
 # GITHUB_TOKEN may not push commits which change .github/workflows/. When the
-# repository secrets BACKPORT_APP_ID and BACKPORT_APP_PRIVATE_KEY are set, a
-# token of that GitHub App is used instead, which has neither restriction.
-# Without them, backports touching .github/workflows/ are left to a maintainer
-# with a comment, and the pull request body says how to start CI.
+# repository variable BACKPORT_APP_ID and the repository secret
+# BACKPORT_APP_PRIVATE_KEY are set, a token of that GitHub App is used
+# instead, which has neither restriction. Without them, backports touching
+# .github/workflows/ are left to a maintainer with a comment, and the pull
+# request body says how to start CI.
 #
 # This is not the App of the release workflow. Repository secrets can be read
 # by any workflow run in the repository, so the backport App must not be a
@@ -54,14 +55,14 @@ jobs:
       contents: write
       pull-requests: write
     env:
-      HAS_APP: ${{ secrets.BACKPORT_APP_ID != '' && secrets.BACKPORT_APP_PRIVATE_KEY != '' }}
+      HAS_APP: ${{ vars.BACKPORT_APP_ID != '' && secrets.BACKPORT_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Create GitHub App token
         id: app-token
         if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.BACKPORT_APP_ID }}
+          app-id: ${{ vars.BACKPORT_APP_ID }}
           private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
