@@ -130,6 +130,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
+    # One release is published at a time, so that each decides whether it is
+    # the latest release knowing the ones published before it.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: read
     env:
@@ -139,7 +144,6 @@ jobs:
       SHA: ${{ needs.validate.outputs.sha }}
       RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
       PRERELEASE: ${{ needs.validate.outputs.prerelease }}
-      LATEST: ${{ needs.validate.outputs.latest }}
     steps:
       - name: Check the release app credentials
         env:
@@ -209,11 +213,20 @@ jobs:
         name: Publish the release
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: gh release edit "$TAG" --repo "$REPO" --draft=false --latest="$LATEST"
+        run: |
+          # Decided here and not in the validate job: another release may have
+          # been published while this one was built and waited for approval.
+          latest=false
+          if [ "$PRERELEASE" = false ]; then
+            latest=$(.github/actions/release-validate/latest.sh "$REPO" "$VERSION")
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest="$latest"
 
       - name: Check the tag
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LATEST: ${{ steps.publish.outputs.latest }}
         run: |
           tagged=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
           if [ "$tagged" != "$SHA" ]; then

@@ -268,17 +268,12 @@ fi
 
 # --- Latest -------------------------------------------------------------------
 
-# Only a final release newer than every other final release becomes the latest
-# release; a patch of an older minor does not.
+# What the release would be if it were published now. The publish job decides
+# again when it publishes, as other releases can be published in between.
 LATEST=false
 if [ "$PRERELEASE" = false ]; then
-    newest=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 1000 \
-        --json tagName --jq '.[].tagName' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
-    if [ -z "$newest" ] || { [ "$newest" != "$VERSION" ] &&
-        [ "$(printf '%s\n%s\n' "$newest" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; }; then
-        LATEST=true
-    fi
-    echo "Newest final release: ${newest:-none}; $VERSION becomes the latest release: $LATEST"
+    LATEST=$("$(dirname "${BASH_SOURCE[0]}")/latest.sh" "$REPO" "$VERSION")
+    echo "$VERSION becomes the latest release: $LATEST"
 fi
 
 if [ "$errors" -gt 0 ]; then
