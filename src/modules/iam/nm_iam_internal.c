@@ -413,10 +413,14 @@ bool nm_iam_internal_load_state(struct nm_iam* iam, struct nm_iam_state* state)
         return false;
     }
 
-    if (state->friendlyName != NULL &&
-            nabto_device_mdns_add_txt_item(iam->device, "fn", state->friendlyName) != NABTO_DEVICE_EC_OK) {
-        NN_LOG_ERROR(iam->logger, LOGM, "Failed to add friendly name");
-        return false;
+    if (state->friendlyName != NULL) {
+        NabtoDeviceError ec = nabto_device_mdns_add_txt_item(iam->device, "fn", state->friendlyName);
+        // A platform without mDNS has nowhere to advertise the friendly name,
+        // the name is still part of the IAM state.
+        if (ec != NABTO_DEVICE_EC_OK && ec != NABTO_DEVICE_EC_NOT_IMPLEMENTED) {
+            NN_LOG_ERROR(iam->logger, LOGM, "Failed to add friendly name");
+            return false;
+        }
     }
 
     struct nm_iam_user* user = NULL;
