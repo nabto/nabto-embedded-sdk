@@ -7,15 +7,8 @@ which is the same for all Nabto repositories. The general release procedure is
 in [RELEASING.md](../RELEASING.md) and the supported branches are in
 [BRANCHES.md](../BRANCHES.md).
 
-The branches owed a security fix are printed by
-
-```
-python3 build-scripts/backport.py branches
-```
-
-which reads the table in `BRANCHES.md` and leaves out branches past their end
-date. An end date is written as `YYYY-MM-DD`, and — stands for no end date
-yet; the script fails on anything else.
+The branches owed a security fix are those in the table in `BRANCHES.md`
+whose end date has not passed; — stands for no end date yet.
 
 ## Triage
 
@@ -29,8 +22,8 @@ Decide first whether the fix can be developed in public.
  * **Public**: hardening, defence in depth, issues which need local access to
    the device or a misbehaving platform integration, and anything already
    public. Developed as a normal pull request on `master` with a
-   `### Security` changelog entry, then backported with the
-   `backport-to-patched` label, see [Backporting public
+   `### Security` changelog entry, then backported with a `backport <branch>`
+   label per patched branch, see [Backporting public
    fixes](#backporting-public-fixes).
 
 When in doubt, embargo; a fix can always be made public later.
@@ -82,7 +75,7 @@ fix, and again before disclosure:
 
 ```
 git fetch --prune --tags origin
-for b in master $(python3 build-scripts/backport.py branches); do
+for b in master releases/5.16; do  # and every other patched branch
   git push security "refs/remotes/origin/$b:refs/heads/$b"
 done
 git push security --tags
@@ -132,7 +125,7 @@ delete the mirror's fix branches.
 
    Keep commit messages and the entry factual but without exploit details;
    they become public on disclosure.
-3. For each branch printed by `backport.py branches`, make a fix branch off it
+3. For each patched branch in `BRANCHES.md`, make a fix branch off it
    in the mirror and cherry-pick the fix with `-x`, as in RELEASING.md. Name
    them so that it is clear what they are for, e.g. `security/<topic>-master`,
    `security/<topic>-releases-5.16`.
@@ -183,18 +176,18 @@ A public fix with a `### Security` changelog entry is made on `master` as
 usual. The **Security Label Check** workflow fails such a pull request until it
 has one of two labels:
 
- * `backport-to-patched`: once the pull request is merged, the **Backport**
-   workflow cherry-picks its commits with `git cherry-pick -x` to every branch
-   `backport.py branches` prints, pushes `backport-<pr>-to-<branch>` and opens
-   a pull request into that branch, titled like the original with
-   `[<branch>] ` in front. Adding the label after the merge also starts it.
+ * `backport <branch>`, one for every patched branch in `BRANCHES.md`, e.g.
+   `backport releases/5.16`: once the pull request is merged, the
+   **Backport** workflow cherry-picks its commits with `git cherry-pick -x` to
+   each of those branches, pushes `backport-<pr>-to-<branch>` and opens a pull
+   request into that branch, titled like the original with `[<branch>] ` in
+   front. Adding a label after the merge also starts it.
  * `no-backport`: the fix is not wanted on the release branches, e.g. because
    the bug only exists on `master`, or because the backports are done by hand
    (as for an embargoed fix).
 
-The label `backport-to-latest`, which backports only to the newest minor, does
-not satisfy the check: a security fix is owed to every patched branch. It is
-meant for other fixes, see [RELEASING.md](../RELEASING.md).
+The check only sees that some `backport` label is there. Whoever reviews the
+pull request checks that there is one for every patched branch.
 
 The workflow uses
 [korthout/backport-action](https://github.com/korthout/backport-action).

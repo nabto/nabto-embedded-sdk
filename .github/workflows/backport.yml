@@ -1,20 +1,16 @@
 name: Backport
 
-# Cherry-picks a pull request merged into master to release branches, when it
-# has one of two labels:
-#   backport-to-patched  every branch BRANCHES.md lists as receiving security
-#                        patches;
-#   backport-to-latest   only the one of the newest minor among them.
-# With both labels, backport-to-patched counts. build-scripts/backport.py
-# turns the label into branches; korthout/backport-action does the rest: it
-# cherry-picks with -x, opens one pull request per branch, and comments on the
+# Cherry-picks a pull request merged into master to each release branch named
+# by a "backport <branch>" label, e.g. "backport releases/5.16", with
+# korthout/backport-action: one pull request per branch, and a comment on the
 # original pull request, with the commands to finish by hand where a
-# cherry-pick does not apply. See RELEASING.md and doc/security_fixes.md.
+# cherry-pick does not apply. Adding a label after the merge also starts it.
+# See RELEASING.md and doc/security_fixes.md.
 #
 # Security: pull_request_target runs with a write token, also for pull
 # requests from forks. This workflow therefore only runs for pull requests
-# merged into master, checks out master and runs backport.py from there, and
-# pins the action to a commit.
+# merged into master, checks out master, never the pull request head, and pins
+# the action to a commit.
 #
 # Tokens: pushes and pull requests made with the default GITHUB_TOKEN do not
 # start other workflows, so CI does not run on the backport pull requests, and
@@ -44,11 +40,9 @@ jobs:
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.base.ref == 'master' &&
-      (contains(github.event.pull_request.labels.*.name, 'backport-to-patched') ||
-       contains(github.event.pull_request.labels.*.name, 'backport-to-latest')) &&
+      contains(toJSON(github.event.pull_request.labels.*.name), '"backport ') &&
       (github.event.action == 'closed' ||
-       github.event.label.name == 'backport-to-patched' ||
-       github.event.label.name == 'backport-to-latest')
+       startsWith(github.event.label.name, 'backport '))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -68,26 +62,12 @@ jobs:
           permission-pull-requests: write
           permission-workflows: write
 
-      # master: pull_request_target checks out the base branch, never the
-      # pull request head. The action pushes the backport branches with
-      # these credentials.
+      # master, never the pull request head. The action pushes the backport
+      # branches with these credentials.
       - uses: actions/checkout@v7
         with:
           ref: master
           token: ${{ steps.app-token.outputs.token || github.token }}
-
-      - name: Find target branches
-        id: targets
-        env:
-          TO_PATCHED: ${{ contains(github.event.pull_request.labels.*.name, 'backport-to-patched') }}
-        run: |
-          set -euo pipefail
-          # backport-to-patched counts when the pull request has both labels.
-          latest=()
-          if [ "$TO_PATCHED" != "true" ]; then latest=(--latest); fi
-          branches="$(python3 build-scripts/backport.py branches "${latest[@]}")"
-          echo "Branches: $branches"
-          echo "branches=$(tr '\n' ' ' <<< "$branches")" >> "$GITHUB_OUTPUT"
 
       - name: Backport
         id: backport
@@ -95,9 +75,6 @@ jobs:
         uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8
         with:
           github_token: ${{ steps.app-token.outputs.token || github.token }}
-          # The targets come from BRANCHES.md, not from label names.
-          label_pattern: ''
-          target_branches: ${{ steps.targets.outputs.branches }}
           branch_name: backport-${pull_number}-to-${target_branch}
           pull_title: '[${target_branch}] ${pull_title}'
           pull_description: >-

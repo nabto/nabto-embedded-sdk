@@ -15,21 +15,17 @@ A fix is made on `master` first, with its `changelog.d/` entry in the same pull
 request; a fix which exists only on a release branch is lost the next time a
 minor is cut from `master`.
 
-To backport it, give the pull request a label, before or after it is merged:
-
- * `backport-to-patched`: to every branch BRANCHES.md lists as patched. This is
-   the label for security fixes.
- * `backport-to-latest`: only to the newest minor among those branches, for a
-   fix which is wanted in the next patch release but is not owed to the older
-   branches.
+To backport it, give the pull request a `backport <branch>` label for each
+release branch it should reach, e.g. `backport releases/5.16`, before or after
+it is merged. A security fix gets one for every branch BRANCHES.md lists as
+patched.
 
 Once the pull request is merged, the Backport workflow
 ([korthout/backport-action](https://github.com/korthout/backport-action))
 cherry-picks its commits with `-x` to those branches and opens one pull request
-per branch, titled `[<branch>] <original title>`. With both labels it
-backports to every patched branch. Where a cherry-pick does not apply, it
-comments on the original pull request with the commands to do that backport by
-hand, roughly:
+per branch, titled `[<branch>] <original title>`. Where a cherry-pick does not
+apply, it comments on the original pull request with the commands to do that
+backport by hand, roughly:
 
 ```
 git fetch origin
@@ -39,13 +35,13 @@ git push -u origin HEAD
 gh pr create --base releases/5.16 --fill
 ```
 
-A fix which should only reach some of the patched branches is cherry-picked by
-hand the same way. Cherry-pick the commits of the pull request in order, not its
-merge commit, so the `changelog.d/` entry comes along; the entry is then
+A backport can also be done by hand the same way. Cherry-pick the commits of
+the pull request in order, not its merge commit, so the `changelog.d/` entry comes along; the entry is then
 released by the patch release and again by the next minor, which is intended.
 
 The Security Label Check fails a pull request into `master` whose entry has a
-`### Security` section until it has `backport-to-patched` or `no-backport`.
+`### Security` section until it has a `backport <branch>` label or
+`no-backport`.
 Merge pull requests into `releases/**` with a merge commit.
 
 ## Making a release
@@ -115,8 +111,17 @@ exist yet, it goes into `master`.
 5. For a new minor only, update the table in [BRANCHES.md](BRANCHES.md) on
    `master` by hand: add the new branch with — as its end date, and write the
    end date of the previous minor, twelve months after the release, as
-   `YYYY-MM-DD`. The Backport workflow reads the table to find the patched
-   branches. A patch release or a pre-release does not change it.
+   `YYYY-MM-DD`. A patch release or a pre-release does not change it.
+6. Once `releases/X.Y` exists, which for a minor with a pre-release is after
+   its first pre-release, create its backport label if it is not there yet:
+
+   ```
+   gh label create "backport releases/X.Y" --description "Backport to releases/X.Y after merge"
+   ```
+
+   Once a branch's end date in BRANCHES.md has passed, delete its label
+   (`gh label delete "backport releases/X.Y"`) so fixes are no longer
+   backported to it.
 
 ### Dry run
 
@@ -207,12 +212,11 @@ backport.yml uses `GITHUB_TOKEN`: backport pull requests do not start CI until
 someone pushes to them, and backports which change `.github/workflows/` fail
 to push and are left to a maintainer.
 
-**Labels.** Create `backport-to-patched`, `backport-to-latest` and
-`no-backport`:
+**Labels.** Create a `backport <branch>` label for each patched branch in
+BRANCHES.md, and `no-backport`:
 
 ```
-gh label create backport-to-patched --description "Backport to every patched release branch after merge"
-gh label create backport-to-latest --description "Backport to the newest release branch after merge"
+gh label create "backport releases/5.16" --description "Backport to releases/5.16 after merge"
 gh label create no-backport --description "Not to be backported"
 ```
 
