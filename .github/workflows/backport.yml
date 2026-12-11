@@ -1,10 +1,14 @@
 name: Backport
 
-# Cherry-picks a pull request merged into master to every branch BRANCHES.md
-# lists as receiving security patches, when it has the backport-to-patched
-# label. One pull request is opened per branch; a branch where the cherry-pick
-# does not apply gets a comment on the original pull request with the commands
-# to do it by hand. See doc/security_fixes.md.
+# Cherry-picks a pull request merged into master to release branches, when it
+# has one of two labels:
+#   backport-to-patched  every branch BRANCHES.md lists as receiving security
+#                        patches;
+#   backport-to-latest   only the one of the newest minor among them.
+# With both labels, backport-to-patched counts. One pull request is opened per
+# branch; a branch where the cherry-pick does not apply gets a comment on the
+# original pull request with the commands to do it by hand. See RELEASING.md
+# and doc/security_fixes.md.
 #
 # Security: pull_request_target runs with a write token, also for pull
 # requests from forks. This workflow therefore
@@ -47,8 +51,11 @@ jobs:
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.base.ref == 'master' &&
-      contains(github.event.pull_request.labels.*.name, 'backport-to-patched') &&
-      (github.event.action == 'closed' || github.event.label.name == 'backport-to-patched')
+      (contains(github.event.pull_request.labels.*.name, 'backport-to-patched') ||
+       contains(github.event.pull_request.labels.*.name, 'backport-to-latest')) &&
+      (github.event.action == 'closed' ||
+       github.event.label.name == 'backport-to-patched' ||
+       github.event.label.name == 'backport-to-latest')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -84,6 +91,7 @@ jobs:
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
+          TO_PATCHED: ${{ contains(github.event.pull_request.labels.*.name, 'backport-to-patched') }}
         run: |
           set -euo pipefail
           # Take the script and the table from master before release branches
@@ -119,10 +127,18 @@ jobs:
             exit 1
           fi
           mapfile -t commits <<< "$out"
-          out="$(bp branches --file "$tools/BRANCHES.md")"
+          # backport-to-patched counts when the pull request has both labels.
+          label=backport-to-patched
+          latest=()
+          if [ "$TO_PATCHED" != "true" ]; then
+            label=backport-to-latest
+            latest=(--latest)
+          fi
+          out="$(bp branches "${latest[@]}" --file "$tools/BRANCHES.md")"
           mapfile -t branches <<< "$out"
           echo "Commits: ${commits[*]}"
-          echo "Patched branches: ${branches[*]}"
+          echo "Label: $label"
+          echo "Branches: ${branches[*]}"
 
           # Read into a variable first: grep -q stops reading at the first
           # match, and with pipefail a writer killed by that fails the pipe.
@@ -203,7 +219,7 @@ jobs:
               git push origin "HEAD:refs/heads/$bb"
             fi
 
-            bp pr-body --pr "$PR" --branch "$b" "${old_changelog[@]}" "${token_flag[@]}" "${commits[@]}" > "$RUNNER_TEMP/body.md"
+            bp pr-body --pr "$PR" --branch "$b" --label "$label" "${old_changelog[@]}" "${token_flag[@]}" "${commits[@]}" > "$RUNNER_TEMP/body.md"
             gh pr create --base "$b" --head "$bb" --title "[$b] $PR_TITLE" --body-file "$RUNNER_TEMP/body.md"
             echo "::endgroup::"
           done
