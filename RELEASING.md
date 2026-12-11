@@ -23,11 +23,13 @@ To backport it, give the pull request a label, before or after it is merged:
    fix which is wanted in the next patch release but is not owed to the older
    branches.
 
-Once the pull request is merged, the Backport workflow cherry-picks its commits
-with `-x` to those branches and opens one pull request per branch, titled
-`[<branch>] <original title>`. With both labels it backports to every patched
-branch. Where a cherry-pick does not apply, it comments on the original pull
-request with the commands to do that backport by hand:
+Once the pull request is merged, the Backport workflow
+([korthout/backport-action](https://github.com/korthout/backport-action))
+cherry-picks its commits with `-x` to those branches and opens one pull request
+per branch, titled `[<branch>] <original title>`. With both labels it
+backports to every patched branch. Where a cherry-pick does not apply, it
+comments on the original pull request with the commands to do that backport by
+hand, roughly:
 
 ```
 git fetch origin
@@ -202,8 +204,8 @@ the rulesets above: every workflow run in the repository can read repository
 secrets, so anyone with write access can act as this App, and it must not be
 able to create release branches or tags. Without the variable and the secret
 backport.yml uses `GITHUB_TOKEN`: backport pull requests do not start CI until
-someone pushes to them, and backports which change `.github/workflows/` are
-left to a maintainer.
+someone pushes to them, and backports which change `.github/workflows/` fail
+to push and are left to a maintainer.
 
 **Labels.** Create `backport-to-patched`, `backport-to-latest` and
 `no-backport`:
