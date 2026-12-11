@@ -15,6 +15,12 @@
 
 #include <platform/np_allocator.h>
 
+// Before nabto_device_defines.h, which includes it without C linkage.
+extern "C" {
+#include <modules/tcp_tunnel/nm_tcp_tunnel.h>
+}
+#include <api/nabto_device_defines.h>
+
 #include <nlohmann/json.hpp>
 #include <iomanip>
 
@@ -167,6 +173,36 @@ BOOST_AUTO_TEST_CASE(set_notification_categories, *boost::unit_test::timeout(180
 
     BOOST_TEST(nn_string_set_contains(&iam.notificationCategories, "cat1"));
     BOOST_TEST(nn_string_set_contains(&iam.notificationCategories, "cat2"));
+
+    nabto_device_stop(d);
+    nm_iam_deinit(&iam);
+    nabto_device_free(d);
+}
+
+// A platform integration can leave out mDNS. Loading a state with a friendly
+// name must still work there, the friendly name is just not advertised.
+BOOST_AUTO_TEST_CASE(load_state_friendly_name_without_mdns, *boost::unit_test::timeout(180))
+{
+    NabtoDevice* d = nabto_device_new();
+    // Simulate a platform without an mDNS module. The device is never started,
+    // so the mDNS module is not used by anything else.
+    struct nabto_device_context* dev = (struct nabto_device_context*)d;
+    dev->core.pl->mdns.mptr = NULL;
+    BOOST_TEST(nabto_device_mdns_add_txt_item(d, "fn", "x") == NABTO_DEVICE_EC_NOT_IMPLEMENTED);
+
+    struct nn_log iamLogger;
+    iamLogger.logPrint = &nabto::test::iam_logger;
+    struct nm_iam iam;
+    nm_iam_init(&iam, d, &iamLogger);
+
+    struct nm_iam_configuration* conf = nm_iam_configuration_new();
+    BOOST_TEST(nm_iam_serializer_configuration_load_json(conf, nabto::test::c2.c_str(), NULL) == true);
+    BOOST_TEST(nm_iam_load_configuration(&iam, conf));
+
+    struct nm_iam_state* state = nm_iam_state_new();
+    BOOST_TEST(nm_iam_serializer_state_load_json(state, nabto::test::s2.c_str(), NULL) == true);
+    BOOST_TEST((state->friendlyName != NULL));
+    BOOST_TEST(nm_iam_load_state(&iam, state));
 
     nabto_device_stop(d);
     nm_iam_deinit(&iam);
