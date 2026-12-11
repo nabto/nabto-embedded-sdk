@@ -112,14 +112,10 @@ exist yet, it goes into `master`.
    `master` by hand: add the new branch with — as its end date, and write the
    end date of the previous minor, twelve months after the release, as
    `YYYY-MM-DD`. A patch release or a pre-release does not change it.
-6. Once `releases/X.Y` exists, which for a minor with a pre-release is after
-   its first pre-release, create its backport label if it is not there yet:
-
-   ```
-   gh label create "backport releases/X.Y" --description "Backport to releases/X.Y after merge"
-   ```
-
-   Once a branch's end date in BRANCHES.md has passed, delete its label
+6. The run which creates `releases/X.Y` also creates the label
+   `backport releases/X.Y` for the Backport workflow; if that fails, the run's
+   summary says so and the label is created by hand. Once a branch's end date
+   in BRANCHES.md has passed, delete its label
    (`gh label delete "backport releases/X.Y"`) so fixes are no longer
    backported to it.
 
