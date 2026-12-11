@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.16.1] 2026-12-11
+
+### Bug fixes
+ * The version a build derives from git is now the same whichever order git
+   lists the tags of the commit in. When several `v*` tags point at the built
+   commit, a final release (`v5.3.0`) is preferred over pre-releases
+   (`v5.3.0-alpha.0`), and among several the highest version is used. Tags
+   which do not start with `v` and a digit are ignored; before, any tag was
+   used, with its first character removed.
+ * `nm_iam_load_state()` no longer fails on a device whose platform has no
+   mDNS support when the IAM state has a friendly name. The friendly name is
+   kept in the state and served by `GET /iam/device-info`, but is not
+   advertised over mDNS.
+
 ## [5.16.0] 2026-12-09
 
 ### Added
