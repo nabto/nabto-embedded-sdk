@@ -179,12 +179,14 @@ void NABTO_DEVICE_API nabto_device_test_free(NabtoDevice* device)
 #if defined(NABTO_DEVICE_PASSWORD_AUTHENTICATION)
     nm_mbedtls_spake2_deinit(&dev->pl);
 #endif
+    nm_mbedtls_cli_deinit(&dev->pl);
 #endif
 #ifdef NABTO_DEVICE_WOLFSSL
     nm_wolfssl_random_deinit(&dev->pl);
 #if defined(NABTO_DEVICE_PASSWORD_AUTHENTICATION)
     nm_wolfssl_spake2_deinit(&dev->pl);
 #endif
+    nm_wolfssl_cli_deinit(&dev->pl);
 #endif
 #ifdef NABTO_DEVICE_OPENSSL
     nm_openssl_random_deinit(&dev->pl);
