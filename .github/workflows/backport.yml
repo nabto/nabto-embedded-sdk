@@ -62,11 +62,11 @@ jobs:
           permission-pull-requests: write
           permission-workflows: write
 
-      # master, never the pull request head. The action pushes the backport
-      # branches with these credentials.
+      # The base branch, master: pull_request_target never checks out the pull
+      # request head. The action pushes the backport branches with these
+      # credentials.
       - uses: actions/checkout@v7
         with:
-          ref: master
           token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Backport
