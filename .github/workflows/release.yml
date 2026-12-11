@@ -161,6 +161,8 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          # For the backport label of a new release branch.
+          permission-pull-requests: write
 
       # The released commit, which is the workflow's own.
       - uses: actions/checkout@v7
@@ -191,7 +193,8 @@ jobs:
       # before publishing, so that a failure in the notes or the draft leaves no
       # branch behind. A run on the release branch released the branch tip as
       # it was when the run was dispatched; it must still be on the branch.
-      - name: Create the release branch
+      - id: branch
+        name: Create the release branch
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
@@ -204,6 +207,7 @@ jobs:
             echo "$RELEASE_BRANCH exists and contains $SHA"
           else
             gh api -X POST "repos/$REPO/git/refs" -f ref="refs/heads/$RELEASE_BRANCH" -f sha="$SHA" --silent
+            echo "created=true" >> "$GITHUB_OUTPUT"
             echo "Created $RELEASE_BRANCH at $SHA"
             echo "Created the release branch \`$RELEASE_BRANCH\` at \`$SHA\`." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -235,6 +239,21 @@ jobs:
           fi
           url=$(gh release view "$TAG" --repo "$REPO" --json url --jq .url)
           echo "Published [$TAG]($url) at \`$SHA\`, latest: $LATEST." >> "$GITHUB_STEP_SUMMARY"
+
+      # The label backport.yml backports to the new branch with. The release is
+      # out by now, so a failure here only warns.
+      - name: Create the backport label
+        if: steps.branch.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          label="backport $RELEASE_BRANCH"
+          if gh label create "$label" --force --repo "$REPO" --description "Backport to $RELEASE_BRANCH after merge"; then
+            echo "Created the label \`$label\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not create the label '$label'; create it by hand"
+            echo "Could not create the label \`$label\`. Create it by hand: \`gh label create \"$label\"\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Delete the draft release
         if: failure() && steps.publish.outcome != 'success'
