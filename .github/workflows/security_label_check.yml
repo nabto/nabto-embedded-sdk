@@ -1,13 +1,12 @@
 name: Security Label Check
 
 # A pull request whose changelog.d/ entry has a "### Security" section must say
-# whether the fix goes to the patched release branches: label
-# backport-to-patched (backport.yml then cherry-picks it after the merge) or
-# no-backport (e.g. the bug only exists on master). See doc/security_fixes.md.
+# whether the fix goes to the release branches: a "backport <branch>" label for
+# each patched branch in BRANCHES.md (backport.yml then cherry-picks it after
+# the merge), or no-backport (e.g. the bug only exists on master). See
+# doc/security_fixes.md.
 #
-# Only pull requests are checked: a push or a manual run has no labels. The
-# checker is run from the base branch, the entry files are read from the pull
-# request.
+# Only pull requests are checked: a push or a manual run has no labels.
 
 on:
   pull_request:
@@ -28,31 +27,39 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Checkout pull request
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          path: pr
-          persist-credentials: false
-
-      - name: Checkout base branch
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.base_ref }}
-          path: base
           persist-credentials: false
 
       - name: Check
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
+          labels="$(jq -r '.[]' <<< "$LABELS_JSON")"
           files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
             --jq '.[] | select(.status != "removed") | .filename')"
-          mapfile -t files <<< "$files"
-          # The pull request which adds the checker has none on its base.
-          script=base/build-scripts/backport.py
-          [ -f "$script" ] || script=pr/build-scripts/backport.py
-          python3 "$script" security-check \
-            --labels-json "$LABELS" --root pr -- "${files[@]}"
+          entries=()
+          while IFS= read -r f; do
+            case "$f" in
+              changelog.d/00README.md) ;;
+              changelog.d/*.md)
+                if grep -Eq '^###[[:space:]]+Security[[:space:]]*$' -- "$f"; then
+                  entries+=("$f")
+                fi ;;
+            esac
+          done <<< "$files"
+          if [ "${#entries[@]}" -eq 0 ]; then echo ok; exit 0; fi
+
+          backport=false; no=false
+          if grep -Eq '^backport [^ ]+$' <<< "$labels"; then backport=true; fi
+          if grep -Fxq no-backport <<< "$labels"; then no=true; fi
+          if [ "$backport" = true ] && [ "$no" = true ]; then
+            echo "::error title=Conflicting backport labels::The pull request has both a \`backport <branch>\` label and \`no-backport\`; remove one of them."
+            exit 1
+          fi
+          if [ "$backport" = true ] || [ "$no" = true ]; then echo ok; exit 0; fi
+          echo "::error title=Security changelog entry needs a backport label::${entries[*]} has a \`### Security\` section, so the fix is owed to every branch BRANCHES.md lists as patched. Add a \`backport <branch>\` label for each of them to have it cherry-picked when this pull request is merged, or \`no-backport\` if it must not be backported (e.g. the bug only exists on master). See doc/security_fixes.md."
+          exit 1

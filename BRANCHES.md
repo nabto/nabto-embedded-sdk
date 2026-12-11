@@ -25,6 +25,3 @@ instead; the last releases of the older branches are `v5.15.1` and `v5.14.1`.
 
 `master` is not a release branch. The releases of each branch are listed on the
 [releases page](https://github.com/nabto/nabto-embedded-sdk/releases).
-
-The table is read by `build-scripts/backport.py`, which accepts no other
-values in it.
