@@ -56,7 +56,8 @@ jobs:
         if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.BACKPORT_APP_ID }}
+          # The App ID works here as well as the Client ID.
+          client-id: ${{ vars.BACKPORT_APP_ID }}
           private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
