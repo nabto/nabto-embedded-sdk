@@ -185,10 +185,9 @@ has one of two labels:
 
  * `backport-to-patched`: once the pull request is merged, the **Backport**
    workflow cherry-picks its commits with `git cherry-pick -x` to every branch
-   `backport.py branches` prints, pushes `backport-<pr>-to-<branch>` (with `/`
-   replaced by `-`) and opens a pull request into that branch, titled like the
-   original with `[<branch>] ` in front. Adding the label after the merge also
-   starts it.
+   `backport.py branches` prints, pushes `backport-<pr>-to-<branch>` and opens
+   a pull request into that branch, titled like the original with
+   `[<branch>] ` in front. Adding the label after the merge also starts it.
  * `no-backport`: the fix is not wanted on the release branches, e.g. because
    the bug only exists on `master`, or because the backports are done by hand
    (as for an embargoed fix).
@@ -197,28 +196,26 @@ The label `backport-to-latest`, which backports only to the newest minor, does
 not satisfy the check: a security fix is owed to every patched branch. It is
 meant for other fixes, see [RELEASING.md](../RELEASING.md).
 
-Which commits are cherry-picked depends on how the pull request was merged:
-for a merge commit, the commits of the pull request without the merge commit;
-for a rebase merge, the rebased commits on `master`; for a squash merge, the
-squash commit. Merges inside the pull request, e.g. of `master` into its
-branch, are not cherry-picked. If such a merge records a change of its own,
-like a conflict resolution, and the pull request was merged with a merge
-commit, the workflow picks nothing: it comments on the pull request and fails,
-and the backport is done by hand.
+The workflow uses
+[korthout/backport-action](https://github.com/korthout/backport-action).
+Which commits it cherry-picks depends on how the pull request was merged: for
+a merge commit, the commits of the pull request; for a rebase merge, the
+rebased commits on `master`; for a squash merge, the squash commit. A pull
+request merged with a merge commit which itself contains merge commits, e.g.
+of `master` into its branch, is refused, and the backport is done by hand.
 
-Where a cherry-pick does not apply, the workflow comments on the original pull
-request with the conflicting files and the commands to do that backport by
-hand, carries on with the other branches, and fails so the run shows up red.
-Re-running it skips branches whose backport pull request exists and does not
-repeat a comment.
+Where a cherry-pick does not apply, the action comments on the original pull
+request with the commands to do that backport by hand, carries on with the
+other branches, and fails so the run shows up red. Commits which are already on
+a target branch are skipped.
 
 Tokens: with only the default `GITHUB_TOKEN`, the backport pull requests do not
 start CI (GitHub does not trigger workflows from that token's pushes; push a
 commit to the branch to start it), and a fix which changes `.github/workflows/`
-cannot be pushed at all, so the workflow comments with the manual commands
-instead. Configuring a GitHub App in the repository variable `BACKPORT_APP_ID`
-and the repository secret `BACKPORT_APP_PRIVATE_KEY`, with contents, pull
-requests and workflows write access, removes both restrictions. It is a separate App from the one
-which publishes releases, and must not be a bypass actor of the release branch
+cannot be pushed at all, so that backport fails and is done by hand.
+Configuring a GitHub App in the repository variable `BACKPORT_APP_ID` and the
+repository secret `BACKPORT_APP_PRIVATE_KEY`, with contents, pull requests and
+workflows write access, removes both restrictions. It is a separate App from
+the one which publishes releases, and must not be a bypass actor of the release branch
 and tag rulesets: every workflow run in the repository can read repository
 secrets.
