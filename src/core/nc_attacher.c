@@ -46,6 +46,7 @@ static void reattach(void* data);
 static void resolve_close(void* data);
 
 static void handle_state_change(struct nc_attach_context* ctx);
+static void defer_handle_state_change(struct nc_attach_context* ctx);
 static void handle_state_change_deferred(void* data);
 static void handle_dtls_closed(struct nc_attach_context* ctx);
 static void handle_dtls_connected(struct nc_attach_context* ctx);
@@ -368,6 +369,10 @@ void do_close(struct nc_attach_context* ctx)
         case NC_ATTACHER_STATE_RETRY_WAIT:
         case NC_ATTACHER_STATE_ACCESS_DENIED_WAIT:
             np_event_queue_cancel_event(&ctx->pl->eq, ctx->reattachTimer);
+            // The state change to RETRY_WAIT is still deferred if the DTLS
+            // connection could not be created. It is replaced by the state
+            // change to CLOSED below.
+            np_event_queue_cancel_event(&ctx->pl->eq, ctx->deferredHandleStateChange);
             ctx->state = NC_ATTACHER_STATE_CLOSED;
             handle_state_change(ctx);
             break;
@@ -421,9 +426,23 @@ char* state_to_text(enum nc_attacher_attach_state state) {
     return "UNKNOWN STATE - ERROR";
 }
 
-void handle_state_change_deferred(void* data) {
+/**
+ * Post the event which calls handle_state_change from the event queue. It is
+ * posted as a timed event since do_close cancels it and an event queue only
+ * has to cancel timed events.
+ */
+void defer_handle_state_change(struct nc_attach_context* ctx)
+{
+    np_event_queue_post_timed_event(&ctx->pl->eq, ctx->deferredHandleStateChange, 0);
+}
+
+/**
+ * Callback of the deferredHandleStateChange event.
+ */
+void handle_state_change_deferred(void* data)
+{
     struct nc_attach_context* ctx = (struct nc_attach_context*)data;
-    np_event_queue_post_maybe_double(&(ctx->pl->eq), ctx->deferredHandleStateChange);
+    handle_state_change(ctx);
 }
 
 void handle_state_change(struct nc_attach_context* ctx)
@@ -452,7 +471,7 @@ void handle_state_change(struct nc_attach_context* ctx)
                 if (ec != NABTO_EC_OK) {
                     NABTO_LOG_ERROR(LOG, "Dtls connection creation failed");
                     ctx->state = NC_ATTACHER_STATE_RETRY_WAIT;
-                    handle_state_change_deferred(ctx);
+                    defer_handle_state_change(ctx);
                     return;
                 }
             ctx->pl->dtlsC.connect(ctx->dtls);
