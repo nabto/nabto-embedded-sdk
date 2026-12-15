@@ -100,8 +100,9 @@ np_error_code nc_coap_client_handle_send(struct nc_coap_client_context* ctx)
 
     ctx->sendBuffer = pl->buf.allocate();
     if (ctx->sendBuffer == NULL) {
-        // discard the packet
-        nabto_coap_client_create_packet(&ctx->client, ts, NULL, NULL, &connection);
+        NABTO_LOG_ERROR(LOG, "Cannot allocate a buffer for a coap client packet, the packet is dropped.");
+        // Dropped as if lost, a request is retransmitted or times out.
+        nabto_coap_client_discard_packet(&ctx->client, ts);
         return NABTO_EC_OUT_OF_MEMORY;
     }
 
@@ -110,8 +111,7 @@ np_error_code nc_coap_client_handle_send(struct nc_coap_client_context* ctx)
         NABTO_LOG_ERROR(LOG, "The communication buffer is too small for a coap packet and the dtls record overhead.");
         pl->buf.free(ctx->sendBuffer);
         ctx->sendBuffer = NULL;
-        // discard the packet
-        nabto_coap_client_create_packet(&ctx->client, ts, NULL, NULL, &connection);
+        nabto_coap_client_discard_packet(&ctx->client, ts);
         return NABTO_EC_FAILED;
     }
 
@@ -122,8 +122,19 @@ np_error_code nc_coap_client_handle_send(struct nc_coap_client_context* ctx)
     // the datagram is sent from a buffer of the same size.
     uint8_t* end = sendCtx->buffer + bufferSize - NP_DTLS_MAX_SEND_OVERHEAD;
 
-    uint8_t* ptr = nabto_coap_client_create_packet(&ctx->client, ts, sendCtx->buffer, end, &connection);
-    if (ptr == NULL || ptr < sendCtx->buffer || connection == NULL) {
+    uint8_t* ptr = NULL;
+    nabto_coap_error coapEc = nabto_coap_client_create_packet2(&ctx->client, ts, sendCtx->buffer, end, &connection, &ptr);
+    if (coapEc != NABTO_COAP_ERROR_OK) {
+        pl->buf.free(ctx->sendBuffer);
+        ctx->sendBuffer = NULL;
+        if (coapEc == NABTO_COAP_ERROR_BUFFER_TOO_SMALL) {
+            // The buffer does not grow, so the packet is kept for nothing.
+            NABTO_LOG_ERROR(LOG, "A coap client packet does not fit the communication buffer, the packet is dropped.");
+            nabto_coap_client_discard_packet(&ctx->client, ts);
+        }
+        return nc_coap_error_to_core(coapEc);
+    }
+    if (ptr < sendCtx->buffer || connection == NULL) {
         // should not happen.
         pl->buf.free(ctx->sendBuffer);
         ctx->sendBuffer = NULL;

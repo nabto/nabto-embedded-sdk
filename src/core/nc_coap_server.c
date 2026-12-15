@@ -130,9 +130,10 @@ np_error_code nc_coap_server_handle_send(struct nc_coap_server_context* ctx)
 
     ctx->sendBuffer = pl->buf.allocate();
     if (ctx->sendBuffer == NULL) {
-        NABTO_LOG_ERROR(LOG, "canot allocate buffer for sending a packet from the coap server.");
-        // discard the packet
-        nabto_coap_server_handle_send(&ctx->requests, NULL, NULL);
+        NABTO_LOG_ERROR(LOG, "Cannot allocate a buffer for a coap server packet, the packet is dropped.");
+        // Dropped as if lost. Without this the packet stays the next one
+        // to send and the coap server event runs again at once.
+        nabto_coap_server_discard_send(&ctx->requests);
         return NABTO_EC_OUT_OF_MEMORY;
     }
     uint8_t* sendBuffer = pl->buf.start(ctx->sendBuffer);
@@ -141,19 +142,27 @@ np_error_code nc_coap_server_handle_send(struct nc_coap_server_context* ctx)
         NABTO_LOG_ERROR(LOG, "The communication buffer is too small for a coap packet and the dtls record overhead.");
         pl->buf.free(ctx->sendBuffer);
         ctx->sendBuffer = NULL;
-        // discard the packet
-        nabto_coap_server_handle_send(&ctx->requests, NULL, NULL);
+        nabto_coap_server_discard_send(&ctx->requests);
         return NABTO_EC_FAILED;
     }
     // Leave room for the dtls record overhead and the connection id header,
     // the datagram is sent from a buffer of the same size.
     sendBufferSize -= NP_DTLS_MAX_SEND_OVERHEAD;
 
-    uint8_t* sendEnd = nabto_coap_server_handle_send(&ctx->requests, sendBuffer, sendBuffer + sendBufferSize);
-
-    if (sendEnd == NULL || sendEnd < sendBuffer) {
+    uint8_t* sendEnd = NULL;
+    nabto_coap_error coapEc = nabto_coap_server_handle_send2(&ctx->requests, sendBuffer, sendBuffer + sendBufferSize, &sendEnd);
+    if (coapEc != NABTO_COAP_ERROR_OK) {
+        pl->buf.free(ctx->sendBuffer);
+        ctx->sendBuffer = NULL;
+        if (coapEc == NABTO_COAP_ERROR_BUFFER_TOO_SMALL) {
+            // The buffer does not grow, so the packet is kept for nothing.
+            NABTO_LOG_ERROR(LOG, "A coap server packet does not fit the communication buffer, the packet is dropped.");
+            nabto_coap_server_discard_send(&ctx->requests);
+        }
+        return nc_coap_error_to_core(coapEc);
+    }
+    if (sendEnd < sendBuffer) {
         // this should not happen
-
         pl->buf.free(ctx->sendBuffer);
         ctx->sendBuffer = NULL;
         return NABTO_EC_UNKNOWN;
