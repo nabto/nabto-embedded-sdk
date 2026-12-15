@@ -144,6 +144,7 @@ static void create_destroy_test(struct tcp_test* t)
         return;
     }
     np_tcp_destroy(&t->tcp, t->sock);
+    t->sock = NULL;
     create_destroy_test_done(t);
 }
 
@@ -194,6 +195,9 @@ void echo_test_done(struct tcp_test* t)
 {
     // run the tcp rst test
     NABTO_LOG_INFO(LOG, "TCP Echo test done");
+    // The RST test uses a socket of its own.
+    np_tcp_destroy(&t->tcp, t->sock);
+    t->sock = NULL;
     tcp_rst_test(t);
 }
 
