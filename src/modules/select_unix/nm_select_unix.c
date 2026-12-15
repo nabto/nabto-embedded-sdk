@@ -16,6 +16,10 @@
 
 #define LOG NABTO_LOG_MODULE_UDP
 
+// The time in microseconds to wait before select is called again after it has
+// failed with another error than EINTR.
+#define SELECT_ERROR_RETRY_WAIT_US 100000
+
 /**
  * Helper function declarations
  */
@@ -23,6 +27,7 @@ static void build_fd_sets(struct nm_select_unix* ctx);
 static void* network_thread(void* data);
 
 static int nm_select_unix_inf_wait(struct nm_select_unix* ctx);
+static void select_error_retry_wait(void);
 
 static void nm_select_unix_read(struct nm_select_unix* ctx, int nfds);
 
@@ -75,7 +80,16 @@ int nm_select_unix_inf_wait(struct nm_select_unix* ctx)
     build_fd_sets(ctx);
     nfds = select(NP_MAX(ctx->maxReadFd, ctx->maxWriteFd)+1, &ctx->readFds, &ctx->writeFds, NULL, NULL);
     if (nfds < 0) {
-        NABTO_LOG_ERROR(LOG, "Error in select: (%i) '%s'", errno, strerror(errno));
+        int err = errno;
+        if (err == EINTR) {
+            // A signal was handled on this thread, that is not an error.
+            NABTO_LOG_TRACE(LOG, "select was interrupted by a signal");
+        } else {
+            NABTO_LOG_ERROR(LOG, "Error in select: (%i) '%s'", err, strerror(err));
+            // The caller calls select again. If the error is still there, it
+            // would do that in a loop which uses a full core.
+            select_error_retry_wait();
+        }
     } else {
         NABTO_LOG_TRACE(LOG, "select returned with %i file descriptors", nfds);
     }
@@ -96,6 +110,14 @@ int nm_select_unix_timed_wait(struct nm_select_unix* ctx, uint32_t ms)
         NABTO_LOG_ERROR(LOG, "Error in select wait: (%i) '%s'", errno, strerror(errno));
     }
     return nfds;
+}
+
+void select_error_retry_wait(void)
+{
+    struct timeval wait;
+    wait.tv_sec = 0;
+    wait.tv_usec = SELECT_ERROR_RETRY_WAIT_US;
+    select(0, NULL, NULL, NULL, &wait);
 }
 
 void nm_select_unix_read(struct nm_select_unix* ctx, int nfds)
@@ -160,6 +182,13 @@ void* network_thread(void* data)
         }
         // Wait for events.
         nfds = nm_select_unix_inf_wait(ctx);
+        if (nfds < 0) {
+            // select failed, e.g. it was interrupted by a signal. It has
+            // left the fd sets as they were built, so they do not tell which
+            // sockets are ready: the notify pipe looks readable, and reading
+            // it blocks this thread until the next notify. Wait again.
+            continue;
+        }
         nm_select_unix_read(ctx, nfds);
     }
     return NULL;
