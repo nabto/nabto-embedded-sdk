@@ -134,6 +134,11 @@ class TestPlatformSelectUnix : public TestPlatform {
     struct np_platform* getPlatform() {
         return &pl_;
     }
+
+    // The thread which waits in select for the sockets of the platform.
+    pthread_t getNetworkThread() {
+        return selectCtx_.thread;
+    }
  private:
     struct np_platform pl_;
     struct nm_select_unix selectCtx_;
