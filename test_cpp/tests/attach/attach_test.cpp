@@ -6,13 +6,18 @@
 #include <core/nc_device.h>
 #include <core/nc_stun.h>
 
+#include <platform/np_ref.h>
+#include <platform/np_timestamp_wrapper.h>
+
 #include <util/io_service.hpp>
 #include <fixtures/dtls_server/test_certificates.hpp>
 
 #include "attach_server.hpp"
 #include <test_platform.hpp>
 
+#include <chrono>
 #include <future>
+#include <thread>
 
 #include "certificates.hpp"
 #include <util/test_owner.hpp>
@@ -26,6 +31,138 @@ nabto::test::TestOwner testOwner;
 namespace nabto {
 namespace test {
 
+/**
+ * Makes create_attach_connection of the platform fail the first time it is
+ * called, as it does when the device is out of memory. Later calls go to the
+ * DTLS module. The function of the DTLS module is restored when the object is
+ * destroyed.
+ */
+class FailFirstAttachConnection {
+ public:
+    FailFirstAttachConnection(struct np_platform* pl)
+        : pl_(pl), original_(pl->dtlsC.create_attach_connection)
+    {
+        instance() = this;
+        pl_->dtlsC.create_attach_connection = &FailFirstAttachConnection::create;
+    }
+
+    ~FailFirstAttachConnection()
+    {
+        pl_->dtlsC.create_attach_connection = original_;
+        instance() = nullptr;
+    }
+
+    // Called from the failing call, that is on the event queue and before
+    // the attacher has seen the error.
+    std::function<void ()> onFailure_;
+
+    std::atomic<uint64_t> calls_ = { 0 };
+
+    // The time of the platform, in milliseconds, of the failed call and of
+    // the call after it.
+    uint32_t failureTime_ = 0;
+    uint32_t retryTime_ = 0;
+
+ private:
+    static np_error_code create(struct np_platform* pl, struct np_dtls_cli_connection** conn,
+                                const char* sni, bool disableCertValidation,
+                                np_dtls_sender packetSender, np_dtls_data_handler dataHandler,
+                                np_dtls_event_handler eventHandler, void* data)
+    {
+        FailFirstAttachConnection* self = instance();
+        uint64_t call = self->calls_++;
+        if (call == 0) {
+            self->failureTime_ = np_timestamp_now_ms(&pl->timestamp);
+            if (self->onFailure_) {
+                self->onFailure_();
+            }
+            return NABTO_EC_OUT_OF_MEMORY;
+        }
+        if (call == 1) {
+            self->retryTime_ = np_timestamp_now_ms(&pl->timestamp);
+        }
+        return self->original_(pl, conn, sni, disableCertValidation, packetSender, dataHandler, eventHandler, data);
+    }
+
+    static FailFirstAttachConnection*& instance()
+    {
+        static FailFirstAttachConnection* instance = nullptr;
+        return instance;
+    }
+
+    struct np_platform* pl_;
+    decltype(pl_->dtlsC.create_attach_connection) original_;
+};
+
+/**
+ * Counts the events which are posted to the event queue of the platform,
+ * timed events included, until stop() is called. The functions of the event
+ * queue are restored when the object is destroyed.
+ */
+class EventQueuePostCounter {
+ public:
+    EventQueuePostCounter(struct np_platform* pl)
+        : pl_(pl), original_(pl->eq.mptr), counting_(*pl->eq.mptr)
+    {
+        counting_.post = &EventQueuePostCounter::post;
+        counting_.post_maybe_double = &EventQueuePostCounter::postMaybeDouble;
+        counting_.post_timed = &EventQueuePostCounter::postTimed;
+        instance() = this;
+        pl_->eq.mptr = &counting_;
+    }
+
+    ~EventQueuePostCounter()
+    {
+        pl_->eq.mptr = original_;
+        instance() = nullptr;
+    }
+
+    uint64_t posts() const { return posts_; }
+
+    /**
+     * Later posts are not counted.
+     */
+    void stop() { stopped_ = true; }
+
+ private:
+    void count()
+    {
+        if (!stopped_) {
+            posts_++;
+        }
+    }
+
+    static void post(struct np_event* event)
+    {
+        instance()->count();
+        instance()->original_->post(event);
+    }
+
+    static bool postMaybeDouble(struct np_event* event)
+    {
+        instance()->count();
+        return instance()->original_->post_maybe_double(event);
+    }
+
+    static void postTimed(struct np_event* event, uint32_t milliseconds)
+    {
+        instance()->count();
+        instance()->original_->post_timed(event, milliseconds);
+    }
+
+    static EventQueuePostCounter*& instance()
+    {
+        static EventQueuePostCounter* instance = nullptr;
+        return instance;
+    }
+
+    struct np_platform* pl_;
+    const struct np_event_queue_functions* original_;
+    struct np_event_queue_functions counting_;
+    std::atomic<uint64_t> posts_ = { 0 };
+    std::atomic<bool> stopped_ = { false };
+};
+
 class AttachTest {
  public:
     AttachTest(nabto::test::TestPlatform& tp, const std::string& hostname, uint16_t port, const std::string& rcs)
@@ -33,6 +170,7 @@ class AttachTest {
     {
         struct np_platform* pl = tp_.getPlatform();
         np_completion_event_init(&pl->eq, &boundCompletionEvent, &AttachTest::udpDispatchCb, this, &testOwner.ref);
+        BOOST_REQUIRE(np_event_queue_create_event(&pl->eq, &AttachTest::laterCb, this, &laterEvent_) == NABTO_EC_OK);
         memset(&device_, 0, sizeof(device_));
     }
 
@@ -40,6 +178,7 @@ class AttachTest {
     {
         nc_coap_client_stop(&coapClient_);
         tp_.stop();
+        np_event_queue_destroy_event(&tp_.getPlatform()->eq, laterEvent_);
         nc_attacher_deinit(&attach_);
         nc_coap_client_deinit(&coapClient_);
         nc_stun_deinit(&device_.stun);
@@ -82,7 +221,7 @@ class AttachTest {
         nc_attacher_set_device_info(&attach_, productId_.c_str(), deviceId_.c_str());
         // set timeout to approximately one seconds for the dtls handshake
         nc_attacher_set_handshake_timeout(&attach_, 50, 500);
-        attach_.retryWaitTime = 100;
+        attach_.retryWaitTime = retryWaitTime_;
         attach_.accessDeniedWaitTime = 1000;
 
         if (!sct_.empty()) {
@@ -142,6 +281,34 @@ class AttachTest {
         at->startAttach();
     }
 
+    /**
+     * Run cb on the event queue, after the events which are on it now. Call
+     * this from the event queue. One cb can be waiting at a time.
+     */
+    void runOnQueue(std::function<void (AttachTest& at)> cb)
+    {
+        later_ = cb;
+        np_event_queue_post(&tp_.getPlatform()->eq, laterEvent_);
+    }
+
+    /**
+     * As runOnQueue, but cb is run after the given number of milliseconds.
+     */
+    void runAfter(uint32_t milliseconds, std::function<void (AttachTest& at)> cb)
+    {
+        later_ = cb;
+        np_event_queue_post_timed_event(&tp_.getPlatform()->eq, laterEvent_, milliseconds);
+    }
+
+    static void laterCb(void* data)
+    {
+        AttachTest* at = (AttachTest*)data;
+        std::function<void (AttachTest& at)> cb = at->later_;
+        if (!at->ended_) {
+            cb(*at);
+        }
+    }
+
     void end() {
         ended_ = true;
         nc_attacher_stop(&attach_);
@@ -189,6 +356,7 @@ class AttachTest {
     std::string productId_ = "test";
     std::string deviceId_ = "devTest";
     std::string sct_ = "";
+    uint32_t retryWaitTime_ = 100;
     const unsigned char* devPupKey_ = reinterpret_cast<const unsigned char*>(nabto::test::devicePublicKey.c_str());
     size_t devPubKeySize_ = nabto::test::devicePublicKey.size();
     const unsigned char* devPrivKey_ = reinterpret_cast<const unsigned char*>(nabto::test::devicePrivateKey.c_str());
@@ -197,10 +365,12 @@ class AttachTest {
     std::function<void (AttachTest& at)> event_;
     std::function<void (AttachTest& at)> state_;
     std::function<void (AttachTest& at)> closed_;
+    std::function<void (AttachTest& at)> later_;
     std::function<void(nabto::test::AttachTest& at, const np_error_code ec, struct nc_attacher_request_ice_servers_context* ctx)> turnCb_;
 
     bool ended_ = false;
     struct np_event* endEvent_;
+    struct np_event* laterEvent_;
     enum nc_device_event lastDevEvent_ = NC_DEVICE_EVENT_DETACHED;
 
     std::atomic<uint64_t> attachCount_ = { 0 };
@@ -693,6 +863,133 @@ BOOST_AUTO_TEST_CASE(retry_after_server_unavailable, * boost::unit_test::timeout
 
     BOOST_TEST(at.attachCount_ == (uint64_t)1);
     BOOST_TEST(attachServer->attachCount_ == (uint64_t)1);
+}
+
+/**
+ * sc-5380: when the DTLS connection of the attach cannot be created, the
+ * device waits the retry time and attaches again.
+ */
+BOOST_AUTO_TEST_CASE(retry_after_dtls_create_failure, * boost::unit_test::timeout(300))
+{
+    auto ioService = nabto::IoService::create("test");
+    auto attachServer = nabto::test::AttachServer::create(ioService->getIoService());
+
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::FailFirstAttachConnection failing(tp->getPlatform());
+    nabto::test::AttachTest at(*tp, attachServer->getHostname(), attachServer->getPort(), attachServer->getRootCerts());
+
+    uint64_t retryWaits = 0;
+    at.start([](nabto::test::AttachTest& at){
+                 if (at.attachCount_ == (uint64_t)1) {
+                     at.end();
+                 }
+             },[&retryWaits](nabto::test::AttachTest& at){
+                 if (at.attach_.state == NC_ATTACHER_STATE_RETRY_WAIT) {
+                     retryWaits++;
+                 }
+             });
+
+    at.waitForTestEnd();
+    attachServer->stop();
+    BOOST_TEST(retryWaits == (uint64_t)1);
+    BOOST_TEST(failing.calls_ == (uint64_t)2);
+    BOOST_TEST((failing.retryTime_ - failing.failureTime_) >= at.retryWaitTime_);
+    BOOST_TEST(at.attachCount_ == (uint64_t)1);
+    BOOST_TEST(attachServer->attachCount_ == (uint64_t)1);
+}
+
+/**
+ * sc-5380: the event queue has nothing to do while the device waits to retry
+ * after the DTLS connection of the attach could not be created.
+ */
+BOOST_AUTO_TEST_CASE(event_queue_idle_after_dtls_create_failure, * boost::unit_test::timeout(300))
+{
+    auto ioService = nabto::IoService::create("test");
+    auto attachServer = nabto::test::AttachServer::create(ioService->getIoService());
+
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::EventQueuePostCounter counter(tp->getPlatform());
+    nabto::test::FailFirstAttachConnection failing(tp->getPlatform());
+    nabto::test::AttachTest at(*tp, attachServer->getHostname(), attachServer->getPort(), attachServer->getRootCerts());
+    // The posts are counted in the first 100 ms of the retry wait.
+    at.retryWaitTime_ = 1000;
+
+    std::promise<uint64_t> postsAtFailure;
+    failing.onFailure_ = [&postsAtFailure, &counter]() {
+        postsAtFailure.set_value(counter.posts());
+    };
+    at.start([](nabto::test::AttachTest& at){
+                 if (at.attachCount_ == (uint64_t)1) {
+                     at.end();
+                 }
+             },[&failing, &counter](nabto::test::AttachTest& at){
+                 if (failing.calls_ == (uint64_t)1 && at.attach_.state == NC_ATTACHER_STATE_DNS) {
+                     // The retry wait is over. The posts of the retry are not
+                     // counted if this thread is late to read the count.
+                     counter.stop();
+                 }
+             });
+
+    uint64_t before = postsAtFailure.get_future().get();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    uint64_t posts = counter.posts() - before;
+    // The attacher posts an event to get from the failed call to the retry
+    // wait and one to end the wait. An event which posts itself gives
+    // thousands of posts.
+    BOOST_TEST(posts < (uint64_t)10);
+
+    at.waitForTestEnd();
+    attachServer->stop();
+    BOOST_TEST(at.attachCount_ == (uint64_t)1);
+}
+
+/**
+ * sc-5380: the attacher is closed right after the DTLS connection of the
+ * attach could not be created, that is before the attacher has started the
+ * retry wait. The close callback is called once and the device stays closed.
+ */
+BOOST_AUTO_TEST_CASE(close_after_dtls_create_failure, * boost::unit_test::timeout(300))
+{
+    auto ioService = nabto::IoService::create("test");
+    auto attachServer = nabto::test::AttachServer::create(ioService->getIoService());
+
+    auto tp = nabto::test::TestPlatform::create();
+    nabto::test::FailFirstAttachConnection failing(tp->getPlatform());
+    nabto::test::AttachTest at(*tp, attachServer->getHostname(), attachServer->getPort(), attachServer->getRootCerts());
+
+    size_t violations = np_lifetime_violation_count();
+    uint64_t closeCallbacks = 0;
+    uint64_t closedStateChanges = 0;
+    enum nc_attacher_attach_state stateAfterWait = NC_ATTACHER_STATE_DNS;
+    failing.onFailure_ = [&at, &closeCallbacks, &stateAfterWait]() {
+        // This is run before the event the attacher posts when the call fails.
+        at.runOnQueue([&closeCallbacks, &stateAfterWait](nabto::test::AttachTest& at) {
+            at.niceClose([&closeCallbacks, &stateAfterWait](nabto::test::AttachTest& at) {
+                closeCallbacks++;
+                // A retry would have started when the retry wait is over.
+                at.runAfter(3 * at.retryWaitTime_, [&stateAfterWait](nabto::test::AttachTest& at) {
+                    stateAfterWait = at.attach_.state;
+                    at.end();
+                });
+            });
+        });
+    };
+    at.start([](nabto::test::AttachTest& at){(void)at; },[&closedStateChanges](nabto::test::AttachTest& at){
+                 if (at.attach_.state == NC_ATTACHER_STATE_CLOSED) {
+                     closedStateChanges++;
+                 }
+             });
+
+    at.waitForTestEnd();
+    attachServer->stop();
+    BOOST_TEST(closeCallbacks == (uint64_t)1);
+    // The state change which was deferred when the call failed is not made
+    // after the close. It would be seen as a second change to CLOSED.
+    BOOST_TEST(closedStateChanges == (uint64_t)1);
+    BOOST_TEST((stateAfterWait == NC_ATTACHER_STATE_CLOSED));
+    BOOST_TEST(failing.calls_ == (uint64_t)1);
+    BOOST_TEST(np_lifetime_violation_count() == violations);
+    BOOST_TEST(attachServer->attachCount_ == (uint64_t)0);
 }
 
 BOOST_AUTO_TEST_CASE(reject_invalid_redirect, * boost::unit_test::timeout(300))
