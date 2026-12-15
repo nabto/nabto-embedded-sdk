@@ -89,6 +89,10 @@ if (UNIX)
   list(APPEND test_src tests/fs/nm_fs_posix_test.cpp)
 endif()
 
+if (HAVE_SELECT_UNIX)
+  list(APPEND test_src tests/network/select_unix_test.cpp)
+endif()
+
 add_subdirectory(fixtures/udp_server)
 add_subdirectory(fixtures/coap_server)
 add_subdirectory(fixtures/dtls_server)
