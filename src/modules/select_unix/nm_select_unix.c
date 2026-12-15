@@ -16,9 +16,9 @@
 
 #define LOG NABTO_LOG_MODULE_UDP
 
-// The time to wait before select is called again after it has failed with
-// another error than EINTR.
-#define SELECT_ERROR_RETRY_WAIT_MS 100
+// The time in microseconds to wait before select is called again after it has
+// failed with another error than EINTR.
+#define SELECT_ERROR_RETRY_WAIT_US 100000
 
 /**
  * Helper function declarations
@@ -116,7 +116,7 @@ void select_error_retry_wait(void)
 {
     struct timeval wait;
     wait.tv_sec = 0;
-    wait.tv_usec = SELECT_ERROR_RETRY_WAIT_MS * 1000;
+    wait.tv_usec = SELECT_ERROR_RETRY_WAIT_US;
     select(0, NULL, NULL, NULL, &wait);
 }
 
