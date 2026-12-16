@@ -1,5 +1,35 @@
 # Changelog
 
+## [5.16.2] 2026-12-16
+
+### Bug fixes
+ * A device now attaches again after it failed to create the DTLS connection
+   of an attach, for example because it was out of memory. Before, the device
+   stayed offline until the application restarted it and the event queue
+   thread used a full CPU core.
+ * The CoAP server no longer uses a full CPU core when it cannot allocate a
+   communication buffer for an ACK, RST, error response or notification, for
+   example because the device is out of memory. Before, the packet stayed the
+   next one to send and the event queue thread tried again at once for as long
+   as the allocation failed. The packet is now dropped as if it was lost on the
+   way, as is a packet which does not fit the communication buffer.
+ * A CoAP request the device sends, e.g. to the basestation, is no longer
+   ended with a decode error when no communication buffer can be allocated for
+   it. It is dropped as if it was lost on the way, so it is retransmitted, and
+   it ends with a timeout if it is never sent.
+ * The network thread of the `select_unix` module no longer stops serving its
+   sockets when a signal interrupts its `select` call. Before, the thread
+   blocked on its notify pipe until the next socket operation was started, so
+   an idle device stopped receiving packets. Only platforms which use
+   `src/modules/select_unix` were affected, not the default libevent platform.
+ * `nabto_device_test_tcp()` no longer leaks a TCP socket on every run. The
+   echo test's socket was not destroyed before the RST test created its own,
+   so on platforms with a small file descriptor table repeated runs exhausted
+   it.
+ * `nabto_device_test_free()` now frees the DTLS client of a test device built
+   with mbedTLS or wolfSSL. It leaked about 3.5 KB with mbedTLS for each test
+   device.
+
 ## [5.16.1] 2026-12-11
 
 ### Bug fixes
